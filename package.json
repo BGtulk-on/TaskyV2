@@ -8,20 +8,21 @@
         "dev": "cd server && node server.js",
         "install-all": "cd server && npm install && cd ../client && npm install",
         "build": "cd client && npm run build",
+        "test": "cd server && npm test",
         "postinstall": "npm run install-all"
     },
     "keywords": [],
     "author": "",
     "license": "ISC",
     "engines": {
-        "node": ">=18.0.0"
+        "node": ">=20.19.0"
     },
     "dependencies": {
         "@neondatabase/serverless": "^1.0.2",
-        "@vercel/postgres": "^0.10.0",
         "axios": "^1.13.5",
         "bcryptjs": "^3.0.3",
         "google-auth-library": "^10.5.0",
-        "jsonwebtoken": "^9.0.3"
+        "jsonwebtoken": "^9.0.3",
+        "pg": "^8.16.3"
     }
 }
