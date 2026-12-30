@@ -1,8 +1,10 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState } from 'react'
 import axios from 'axios'
-import { GoogleLogin } from '@react-oauth/google';
+import { GoogleLogin } from '@react-oauth/google'
+import { compressAvatarFile } from '../utils/image'
+import { validateUsername, validatePassword, validateEmail } from '../utils/validation'
 
-function Auth({ onLogin, onGuest }) {
+function Auth({ onLogin, onGuest, authError = '', onClearAuthError }) {
     const [isLogin, setIsLogin] = useState(true)
     const [isAnimating, setIsAnimating] = useState(false)
     const [isExiting, setIsExiting] = useState(false)
@@ -15,51 +17,61 @@ function Auth({ onLogin, onGuest }) {
     const [err, setErr] = useState("")
     const [loading, setLoading] = useState(false)
 
+    const displayErr = err || authError
+
+    const clearErrors = () => {
+        setErr("")
+        if (authError && onClearAuthError) onClearAuthError()
+    }
+
     const toggleMode = () => {
         setIsAnimating(true)
         setTimeout(() => {
-            setIsLogin(!isLogin)
-            setErr("")
+            setIsLogin(prev => !prev)
+            clearErrors()
             setIsAnimating(false)
         }, 300)
     }
 
-    const handleFile = (e) => {
-        const file = e.target.files[0]
+    const handleFile = async (e) => {
+        const file = e.target.files?.[0]
+        e.target.value = ""
         if (!file) return
 
-        if (file.size > 5 * 1024 * 1024) {
-            setErr("File too large (>5MB)")
-            return
+        clearErrors()
+        try {
+            const compressed = await compressAvatarFile(file)
+            setForm(prev => ({ ...prev, profile_pic: compressed }))
+        } catch (fileErr) {
+            setErr(fileErr.message || "Invalid image file")
         }
-
-        const reader = new FileReader()
-        reader.onloadend = () => {
-            setForm({ ...form, profile_pic: reader.result })
-        }
-        reader.readAsDataURL(file)
     }
 
     const submit = async (e) => {
         e.preventDefault()
-        setErr("")
+        clearErrors()
+
+        const trimmedUsername = form.username.trim()
+        const trimmedEmail = form.email.trim()
 
         if (!isLogin) {
-            if (form.username.length > 10) return setErr("Username must be 10 characters or less")
+            const usernameErr = validateUsername(trimmedUsername)
+            if (usernameErr) return setErr(usernameErr)
 
-            if (form.password.length < 8) return setErr("Password too short")
-            if (!/[A-Z]/.test(form.password)) return setErr("Password needs uppercase letter")
-            if (!/[a-z]/.test(form.password)) return setErr("Password needs lowercase letter")
-            if (!/[0-9]/.test(form.password)) return setErr("Password needs a number")
-            if (!/[^A-Za-z0-9]/.test(form.password)) return setErr("Password needs special symbol")
+            const passwordErr = validatePassword(form.password)
+            if (passwordErr) return setErr(passwordErr)
 
-            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) return setErr("Invalid email format")
+            const emailErr = validateEmail(trimmedEmail)
+            if (emailErr) return setErr(emailErr)
         }
 
         setLoading(true)
         try {
             const url = isLogin ? "/api/login" : "/api/register"
-            const res = await axios.post(url, form)
+            const payload = isLogin
+                ? { username: trimmedUsername, password: form.password }
+                : { ...form, username: trimmedUsername, email: trimmedEmail }
+            const res = await axios.post(url, payload)
 
             if (res.data.message === 'success') {
                 setIsExiting(true)
@@ -67,27 +79,42 @@ function Auth({ onLogin, onGuest }) {
                     onLogin(res.data.user, res.data.token)
                 }, 450)
             }
-        } catch (e) {
-            setErr(e.response?.data?.error || "Error")
+        } catch (submitErr) {
+            setErr(submitErr.response?.data?.error || "Error")
         } finally {
             setLoading(false)
         }
     }
 
     const handleGoogleSuccess = async (credentialResponse) => {
+        clearErrors()
         try {
             const res = await axios.post('/api/login_google', {
                 token: credentialResponse.credential
-            });
+            })
             if (res.data.message === 'success') {
                 setIsExiting(true)
                 setTimeout(() => {
                     onLogin(res.data.user, res.data.token)
                 }, 450)
             }
-        } catch (e) {
+        } catch {
             setErr("Google Login Failed")
         }
+    }
+
+    const handleGithubLogin = () => {
+        clearErrors()
+        const clientId = import.meta.env.VITE_GITHUB_CLIENT_ID
+        if (!clientId) {
+            setErr("GitHub login is not configured")
+            return
+        }
+        const bytes = new Uint8Array(16)
+        crypto.getRandomValues(bytes)
+        const state = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+        sessionStorage.setItem('github_oauth_state', state)
+        window.location.href = `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(clientId)}&scope=user:email&state=${encodeURIComponent(state)}`
     }
 
     return (
@@ -115,7 +142,7 @@ function Auth({ onLogin, onGuest }) {
                 <Input
                     placeholder="Username"
                     value={form.username}
-                    onChange={e => { setForm({ ...form, username: e.target.value }); setErr(""); }}
+                    onChange={e => { setForm(prev => ({ ...prev, username: e.target.value })); clearErrors() }}
                 />
 
                 {!isLogin && (
@@ -127,7 +154,7 @@ function Auth({ onLogin, onGuest }) {
                             placeholder="Email"
                             value={form.email}
                             type="email"
-                            onChange={e => { setForm({ ...form, email: e.target.value }); setErr(""); }}
+                            onChange={e => { setForm(prev => ({ ...prev, email: e.target.value })); clearErrors() }}
                         />
                         <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
                             <label htmlFor="file-upload" className="hover-btn" style={{
@@ -142,7 +169,7 @@ function Auth({ onLogin, onGuest }) {
                                 textAlign: "center",
                                 transition: "all 0.2s"
                             }}>
-                                {form.profile_pic ? "Change Picture" : "Upload Profile Pic (< 5MB)"}
+                                {form.profile_pic ? "Change Picture" : "Upload Profile Pic (< 4MB)"}
                             </label>
                             <input
                                 id="file-upload"
@@ -168,16 +195,17 @@ function Auth({ onLogin, onGuest }) {
                     value={form.password}
                     onChange={e => {
                         const newPass = e.target.value
-                        setForm({ ...form, password: newPass })
-                        setErr("")
+                        setForm(prev => ({ ...prev, password: newPass }))
+                        clearErrors()
                     }}
                 />
 
                 {!isLogin && (
                     <div style={{ minHeight: '20px', display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
                         {(() => {
+                            const trimmedLen = form.username.trim().length
                             const rules = [
-                                { valid: form.username.length > 0 && form.username.length <= 10, text: "Username: 1-10 characters" },
+                                { valid: trimmedLen > 0 && trimmedLen <= 10, text: "Username: 1-10 characters" },
                                 { valid: form.password.length >= 8, text: "Password: At least 8 characters" },
                                 { valid: /[A-Z]/.test(form.password), text: "Password: One uppercase letter" },
                                 { valid: /[a-z]/.test(form.password), text: "Password: One lowercase letter" },
@@ -185,10 +213,10 @@ function Auth({ onLogin, onGuest }) {
                                 { valid: /[^A-Za-z0-9]/.test(form.password), text: "Password: One special symbol" },
                             ]
 
-                            if (err) {
+                            if (displayErr) {
                                 return (
                                     <div style={{ color: "#f55", fontSize: "11px", animation: "shake 0.3s linear" }}>
-                                        • {err}
+                                        • {displayErr}
                                     </div>
                                 )
                             }
@@ -211,9 +239,9 @@ function Auth({ onLogin, onGuest }) {
                     </div>
                 )}
 
-                {isLogin && err && (
+                {isLogin && displayErr && (
                     <div style={{ color: "#f55", fontSize: "11px", textAlign: "center", animation: "shake 0.3s linear" }}>
-                        • {err}
+                        • {displayErr}
                     </div>
                 )}
 
@@ -229,7 +257,7 @@ function Auth({ onLogin, onGuest }) {
 
                 <div style={{ textAlign: "center", fontSize: "12px", color: "#666", cursor: "pointer", marginTop: "16px", userSelect: "none" }}
                     onClick={toggleMode}>
-                    {isLogin ? "Need account? Sign up" : "Have account? Login"}
+                    {isLogin ? "Need an account? Sign up" : "Already have an account? Log in"}
                 </div>
 
                 <div style={{ borderTop: "1px solid #333", margin: "16px 0 8px 0" }}></div>
@@ -239,7 +267,8 @@ function Auth({ onLogin, onGuest }) {
                         <GoogleLogin
                             onSuccess={handleGoogleSuccess}
                             onError={() => {
-                                setErr("Google Login Failed");
+                                clearErrors()
+                                setErr("Google Login Failed")
                             }}
                             theme="filled_black"
                             shape="pill"
@@ -249,10 +278,7 @@ function Auth({ onLogin, onGuest }) {
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '10px' }}>
-                    <button type="button" onClick={() => {
-                        const clientId = import.meta.env.VITE_GITHUB_CLIENT_ID;
-                        window.location.href = `https://github.com/login/oauth/authorize?client_id=${clientId}&scope=user:email`;
-                    }} style={{
+                    <button type="button" onClick={handleGithubLogin} style={{
                         display: 'flex', alignItems: 'center', gap: '10px', justifyContent: 'center',
                         padding: '10px 20px', borderRadius: '20px', border: '1px solid #333',
                         background: '#24292e', color: 'white', cursor: 'pointer',
@@ -315,17 +341,6 @@ function Auth({ onLogin, onGuest }) {
         </div>
     )
 }
-
-const RuleItem = ({ active, text }) => (
-    <div style={{
-        fontSize: "10px",
-        color: active ? "#4caf50" : "#666",
-        textDecoration: active ? "line-through" : "none",
-        transition: "all 0.3s"
-    }}>
-        {text}
-    </div>
-)
 
 function Input({ ...props }) {
     const [focused, setFocused] = useState(false)

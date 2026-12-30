@@ -847,7 +847,166 @@
   color: #999;
 }
 
+/* Task tree nesting & connectors */
+.tree-node {
+  position: relative;
+  margin-left: 0;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.tree-node--nested {
+  --tree-indent: 20px;
+  --tree-conn-left: -18px;
+  --tree-conn-width: 14px;
+  --tree-conn-radius: 10px;
+  margin-left: var(--tree-indent);
+}
+
+.tree-node--deep {
+  --tree-indent: 8px;
+  --tree-conn-left: -7px;
+  --tree-conn-width: 5px;
+  --tree-conn-radius: 4px;
+}
+
+.tree-connector {
+  position: absolute;
+  left: var(--tree-conn-left, -18px);
+  top: 2px;
+  height: 16px;
+  width: var(--tree-conn-width, 14px);
+  border-bottom-left-radius: var(--tree-conn-radius, 10px);
+  border-left: 2px solid #555;
+  border-bottom: 2px solid #555;
+  background: transparent;
+  pointer-events: none;
+}
+
+.tree-line {
+  position: absolute;
+  left: var(--tree-conn-left, -18px);
+  top: 13px;
+  bottom: 0;
+  width: 2px;
+  background: #444;
+  pointer-events: none;
+}
+
+/* Error feedback */
+.error-toast {
+  position: fixed;
+  bottom: 30px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(22, 22, 22, 0.92);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 85, 85, 0.45);
+  border-radius: 14px;
+  padding: 14px 18px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  z-index: 1001;
+  box-shadow: 0 8px 40px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 85, 85, 0.08) inset;
+  animation: toastSlideUp 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+  color: #eee;
+  font-size: 14px;
+  max-width: min(420px, calc(100% - 32px));
+}
+
+.error-toast-text {
+  flex: 1;
+  min-width: 0;
+  color: #f88;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.error-toast-dismiss {
+  background: transparent;
+  border: none;
+  color: #777;
+  cursor: pointer;
+  font-size: 14px;
+  padding: 4px 2px;
+  transition: color 0.2s;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.error-toast-dismiss:hover {
+  color: #eee;
+}
+
+.load-error {
+  margin: 24px auto;
+  padding: 20px 24px;
+  max-width: min(420px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  background: rgba(255, 85, 85, 0.06);
+  border: 1px solid rgba(255, 85, 85, 0.3);
+  border-radius: 14px;
+  color: #f88;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.retry-btn {
+  background: #f16a50;
+  border: none;
+  color: #fff;
+  padding: 8px 20px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+  white-space: nowrap;
+  transition: background 0.2s, transform 0.15s;
+}
+
+.retry-btn:hover {
+  background: #e25a40;
+}
+
+.retry-btn:active {
+  transform: scale(0.95);
+}
+
 @media (max-width: 768px) {
+  .tree-node--nested {
+    --tree-indent: 14px;
+    --tree-conn-left: -12px;
+    --tree-conn-width: 10px;
+    --tree-conn-radius: 8px;
+  }
+
+  .tree-node--deep-mobile,
+  .tree-node--deep {
+    --tree-indent: 4px;
+    --tree-conn-left: -4px;
+    --tree-conn-width: 4px;
+    --tree-conn-radius: 3px;
+  }
+
+  .tree-node--deep-mobile > .tree-connector,
+  .tree-node--deep > .tree-connector {
+    border-left-width: 1px;
+    border-bottom-width: 1px;
+  }
+
+  .tree-node--deep-mobile > .tree-line,
+  .tree-node--deep > .tree-line {
+    width: 1px;
+  }
+
   .update-toast {
     bottom: 0;
     left: 0;
@@ -868,6 +1027,25 @@
   }
 
   .update-toast-dismiss {
+    padding: 8px 6px;
+    font-size: 16px;
+  }
+
+  .error-toast {
+    bottom: 0;
+    left: 0;
+    right: 0;
+    transform: none;
+    max-width: none;
+    border-radius: 16px 16px 0 0;
+    padding: 16px 18px;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    gap: 12px;
+    animation: toastSlideUpMobile 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+    border-bottom: none;
+  }
+
+  .error-toast-dismiss {
     padding: 8px 6px;
     font-size: 16px;
   }

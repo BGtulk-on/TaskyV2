@@ -1,8 +1,8 @@
-import React, { useState } from 'react'
+import { useState } from 'react'
 import './Landing.css'
 
 function Landing({ onGo }) {
-    var list_itms = [
+    const list_itms = [
         { t: 'Security', d: 'Your data is encrypted and protected at all times.' },
         { t: 'Personal Focus', d: 'Perfect for daily todos and small/big projects.' },
         { t: 'Team Collab', d: 'Share subtrees with your team in real time.' }
@@ -26,8 +26,7 @@ function Landing({ onGo }) {
             <nav className="nav_bar fade_up" style={{ animationDelay: '0.1s' }}>
                 <div className="lg_txt">Tasky</div>
 
-
-                <a href="https://github.com/BGtulk-on/TaskyV2" target="_blank" className="gh_lnk" data-tip="Yea, its open source!">GitHub</a>
+                <a href="https://github.com/BGtulk-on/TaskyV2" target="_blank" rel="noopener noreferrer" className="gh_lnk" data-tip="Yes, it's open source!">GitHub</a>
             </nav>
 
             <header className="hero_split">
@@ -68,18 +67,11 @@ function Landing({ onGo }) {
                         <div className="c_desc">{x.d}</div>
                     </div>
                 ))}
-
-
             </section>
 
-
             <footer className="fade_up" style={{ padding: '32px', opacity: 0.5, fontSize: '14px', animationDelay: '1s' }}>
-                © 2026 Tasky | Made with &lt;3 by <a href="https://bgtulk.dev" target="_blank" style={{ color: 'inherit' }}>BGtulk</a> | <a href="https://github.com/BGtulk-on/TaskyV2" target="_blank" style={{ color: 'inherit' }}>GitHub Repo</a>
-
-
-
+                © 2026 Tasky | Made with &lt;3 by <a href="https://bgtulk.dev" target="_blank" rel="noopener noreferrer" style={{ color: 'inherit' }}>BGtulk</a> | <a href="https://github.com/BGtulk-on/TaskyV2" target="_blank" rel="noopener noreferrer" style={{ color: 'inherit' }}>GitHub Repo</a>
             </footer>
-
         </div>
     )
 }
