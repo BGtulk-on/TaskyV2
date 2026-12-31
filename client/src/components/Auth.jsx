@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect } from 'react'
 import axios from 'axios'
 import { GoogleLogin } from '@react-oauth/google'
 import { compressAvatarFile } from '../utils/image'
@@ -22,6 +22,27 @@ function Auth({ onLogin, onGuest, authError = '', onClearAuthError }) {
 
     const toggleTimerRef = useRef(null)
     const exitTimerRef = useRef(null)
+    const oauthWrapRef = useRef(null)
+    const [googleBtnWidth, setGoogleBtnWidth] = useState(null)
+
+    useLayoutEffect(() => {
+        const el = oauthWrapRef.current
+        if (!el) return
+
+        const updateWidth = () => {
+            const measured = Math.floor(el.getBoundingClientRect().width)
+            if (!measured) return
+            const clamped = Math.min(400, Math.max(200, measured))
+            setGoogleBtnWidth(prev => (prev === clamped ? prev : clamped))
+        }
+
+        updateWidth()
+
+        if (typeof ResizeObserver === 'undefined') return
+        const observer = new ResizeObserver(updateWidth)
+        observer.observe(el)
+        return () => observer.disconnect()
+    }, [])
 
     useEffect(() => {
         return () => {
@@ -254,17 +275,19 @@ function Auth({ onLogin, onGuest, authError = '', onClearAuthError }) {
 
                 {GOOGLE_CLIENT_ID && (
                     <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '10px' }}>
-                        <div style={{ width: '100%', display: 'flex', justifyContent: 'center' }}>
-                            <GoogleLogin
-                                onSuccess={handleGoogleSuccess}
-                                onError={() => {
-                                    clearErrors()
-                                    setErr("Google Login Failed")
-                                }}
-                                theme="filled_black"
-                                shape="pill"
-                                width="250"
-                            />
+                        <div ref={oauthWrapRef} style={{ width: '100%', minHeight: '40px', display: 'flex', justifyContent: 'center' }}>
+                            {googleBtnWidth !== null && (
+                                <GoogleLogin
+                                    onSuccess={handleGoogleSuccess}
+                                    onError={() => {
+                                        clearErrors()
+                                        setErr("Google Login Failed")
+                                    }}
+                                    theme="filled_black"
+                                    shape="pill"
+                                    width={String(googleBtnWidth)}
+                                />
+                            )}
                         </div>
                     </div>
                 )}
@@ -272,7 +295,7 @@ function Auth({ onLogin, onGuest, authError = '', onClearAuthError }) {
                 <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '10px' }}>
                     <button type="button" onClick={handleGithubLogin} style={{
                         display: 'flex', alignItems: 'center', gap: '10px', justifyContent: 'center',
-                        padding: '10px 20px', borderRadius: '20px', border: '1px solid #333',
+                        height: '40px', padding: '0 20px', borderRadius: '20px', border: '1px solid #333',
                         background: '#24292e', color: 'white', cursor: 'pointer',
                         fontSize: '14px', fontWeight: '500', width: '100%', boxSizing: 'border-box'
                     }}>
