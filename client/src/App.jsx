@@ -12,6 +12,7 @@ import './App.css'
 const GuestPage = lazy(() => import('./GuestPage'))
 const SettingsModal = lazy(() => import('./components/SettingsModal'))
 const HelpModal = lazy(() => import('./components/HelpModal'))
+const preloadMcpModal = () => { import('./components/McpModal') }
 const McpModal = lazy(() => import('./components/McpModal'))
 
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID
@@ -822,11 +823,13 @@ function App() {
           <div className="header-actions">
             <button
               type="button"
+              onMouseEnter={preloadMcpModal}
+              onFocus={preloadMcpModal}
               onClick={(e) => { e.stopPropagation(); setShowMcp(true) }}
               title="Connect AI Agents (MCP)"
               aria-label="Connect AI Agents (MCP)"
               aria-expanded={showMcp}
-              className={`mcp-btn ${showMcp ? "active" : ""}`}
+              className={`mcp-header-btn ${showMcp ? "active" : ""}`}
             >
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M12 22v-5" />
@@ -986,7 +989,7 @@ function App() {
 
         {showMcp && (
           <Suspense fallback={null}>
-            <McpModal onClose={() => setShowMcp(false)} />
+            <McpModal userId={user.id} onClose={() => setShowMcp(false)} />
           </Suspense>
         )}
 

@@ -533,6 +533,11 @@
   white-space: pre;
 }
 
+.mcp-code--wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* Active keys */
 .mcp-keys-list {
   display: flex;

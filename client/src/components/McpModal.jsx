@@ -2,7 +2,10 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import axios from 'axios'
 import './McpModal.css'
 
+let cachedKeysState = { userId: null, keys: null }
+
 const CLIENT_TABS = [
+  { id: 'all', label: 'All Agents' },
   { id: 'claude', label: 'Claude Code' },
   { id: 'cursor', label: 'Cursor' },
   { id: 'vscode', label: 'VS Code' },
@@ -152,6 +155,20 @@ function buildSnippets(endpointUrl, keyValue) {
   }, null, 2)
 
   return {
+    all: {
+      label: 'Paste into any AI agent chat (Claude, Cursor, Codex, T3 Code, etc.)',
+      wrap: true,
+      code: [
+        'Connect to my Tasky MCP server so you can view and manage my tasks.',
+        '',
+        `- Server name: tasky`,
+        `- Transport: Streamable HTTP`,
+        `- URL: ${endpointUrl}`,
+        `- Header: Authorization: Bearer ${keyValue}`,
+        '',
+        'Add this MCP server to your config (or send requests with the header above), then call get_workspace to verify the connection.'
+      ].join('\n')
+    },
     claude: {
       label: 'Run in your terminal',
       code: `claude mcp add --transport http tasky ${endpointUrl} --header "Authorization: Bearer ${keyValue}"`
@@ -171,10 +188,14 @@ function buildSnippets(endpointUrl, keyValue) {
   }
 }
 
-function McpModal({ onClose }) {
-  const [keys, setKeys] = useState(null)
-  const [isInitialLoading, setIsInitialLoading] = useState(true)
-  const [isRefreshing, setIsRefreshing] = useState(false)
+function McpModal({ userId, onClose }) {
+  const initialCached = userId != null && cachedKeysState.userId === userId && Array.isArray(cachedKeysState.keys)
+    ? cachedKeysState.keys
+    : null
+
+  const [keys, setKeys] = useState(initialCached)
+  const [isInitialLoading, setIsInitialLoading] = useState(initialCached === null)
+  const [isRefreshing, setIsRefreshing] = useState(initialCached !== null)
   const [loadError, setLoadError] = useState(null)
   const [refreshError, setRefreshError] = useState('')
 
@@ -184,7 +205,7 @@ function McpModal({ onClose }) {
   const [isCreating, setIsCreating] = useState(false)
   const [revealedToken, setRevealedToken] = useState(null)
 
-  const [activeClient, setActiveClient] = useState('claude')
+  const [activeClient, setActiveClient] = useState('all')
   const [copiedId, setCopiedId] = useState('')
   const [confirmRevokeId, setConfirmRevokeId] = useState(null)
   const [revokingId, setRevokingId] = useState(null)
@@ -224,21 +245,32 @@ function McpModal({ onClose }) {
   useEffect(() => {
     mountedRef.current = true
     const seq = ++fetchSeqRef.current
+    const hasCached = userId != null && cachedKeysState.userId === userId && Array.isArray(cachedKeysState.keys)
 
     axios.get('/api/mcp_tokens')
       .then((res) => {
         if (!mountedRef.current || seq !== fetchSeqRef.current) return
-        setKeys(Array.isArray(res.data?.data) ? res.data.data : [])
+        const nextKeys = Array.isArray(res.data?.data) ? res.data.data : []
+        cachedKeysState = { userId, keys: nextKeys }
+        setKeys(nextKeys)
         setLoadError(null)
+        setRefreshError('')
         setIsInitialLoading(false)
+        setIsRefreshing(false)
       })
       .catch((err) => {
         if (!mountedRef.current || seq !== fetchSeqRef.current) return
-        setLoadError({
-          message: err?.response?.data?.error || 'Could not load your MCP keys right now.',
-          id: makeErrorId('MCP')
-        })
+        const msg = err?.response?.data?.error || 'Could not load your MCP keys right now.'
+        if (hasCached) {
+          setRefreshError(msg)
+        } else {
+          setLoadError({
+            message: msg,
+            id: makeErrorId('MCP')
+          })
+        }
         setIsInitialLoading(false)
+        setIsRefreshing(false)
       })
 
     return () => {
@@ -246,7 +278,7 @@ function McpModal({ onClose }) {
       if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
     }
-  }, [])
+  }, [userId])
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -323,7 +355,9 @@ function McpModal({ onClose }) {
     axios.get('/api/mcp_tokens')
       .then((res) => {
         if (!mountedRef.current || seq !== fetchSeqRef.current) return
-        setKeys(Array.isArray(res.data?.data) ? res.data.data : [])
+        const nextKeys = Array.isArray(res.data?.data) ? res.data.data : []
+        cachedKeysState = { userId, keys: nextKeys }
+        setKeys(nextKeys)
         setIsInitialLoading(false)
         setIsRefreshing(false)
       })
@@ -338,7 +372,7 @@ function McpModal({ onClose }) {
         }
         setIsRefreshing(false)
       })
-  }, [isRefreshing, keys])
+  }, [isRefreshing, keys, userId])
 
   const handleCreate = useCallback((e) => {
     e.preventDefault()
@@ -366,7 +400,11 @@ function McpModal({ onClose }) {
         const newKey = res.data?.key
         const rawToken = res.data?.token
         if (newKey) {
-          setKeys((prev) => (Array.isArray(prev) ? [newKey, ...prev] : [newKey]))
+          setKeys((prev) => {
+            const nextKeys = Array.isArray(prev) ? [newKey, ...prev] : [newKey]
+            cachedKeysState = { userId, keys: nextKeys }
+            return nextKeys
+          })
         }
         if (rawToken) {
           setRevealedToken({
@@ -384,7 +422,7 @@ function McpModal({ onClose }) {
         setCreateError(err?.response?.data?.error || 'Could not create MCP key. Please try again.')
         setIsCreating(false)
       })
-  }, [isCreating, keyName, keyScope])
+  }, [isCreating, keyName, keyScope, userId])
 
   const handleRevoke = useCallback((id) => {
     if (revokingId !== null) return
@@ -394,7 +432,13 @@ function McpModal({ onClose }) {
     axios.post('/api/mcp_tokens/revoke', { id })
       .then(() => {
         if (!mountedRef.current) return
-        setKeys((prev) => (Array.isArray(prev) ? prev.filter((k) => Number(k.id) !== Number(id)) : prev))
+        setKeys((prev) => {
+          const nextKeys = Array.isArray(prev) ? prev.filter((k) => Number(k.id) !== Number(id)) : prev
+          if (Array.isArray(nextKeys)) {
+            cachedKeysState = { userId, keys: nextKeys }
+          }
+          return nextKeys
+        })
         setConfirmRevokeId(null)
         setRevokingId(null)
       })
@@ -408,7 +452,7 @@ function McpModal({ onClose }) {
         setConfirmRevokeId(null)
         setRevokingId(null)
       })
-  }, [revokingId])
+  }, [revokingId, userId])
 
   const activeSnippet = snippets[activeClient]
   const countLabel = keys === null ? '…' : pluralizeKeys(keys.length)
@@ -600,7 +644,7 @@ function McpModal({ onClose }) {
                     <span>{copiedId === `snippet-${activeClient}` ? 'Copied' : 'Copy'}</span>
                   </button>
                 </div>
-                <pre className="mcp-code"><code>{activeSnippet.code}</code></pre>
+                <pre className={`mcp-code${activeSnippet.wrap ? ' mcp-code--wrap' : ''}`}><code>{activeSnippet.code}</code></pre>
               </div>
             </div>
           </section>

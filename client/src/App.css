@@ -91,7 +91,7 @@
   gap: 15px;
 }
 
-.mcp-btn {
+.mcp-header-btn {
   background: transparent;
   border: none;
   cursor: pointer;
@@ -103,12 +103,12 @@
   transition: color 0.2s;
 }
 
-.mcp-btn:focus-visible {
+.mcp-header-btn:focus-visible {
   outline: 2px solid #f16a50;
   outline-offset: 2px;
 }
 
-.mcp-btn.active {
+.mcp-header-btn.active {
   color: #f16a50;
 }
 
@@ -163,7 +163,7 @@
 }
 
 @media (hover: hover) {
-  .mcp-btn:hover,
+  .mcp-header-btn:hover,
   .help-btn:hover,
   .settings-btn:hover {
     color: wheat;

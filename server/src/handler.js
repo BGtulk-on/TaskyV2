@@ -249,18 +249,29 @@ function createApiHandler(options = {}) {
         if (token.startsWith('tsk_')) {
             const tokenHash = crypto.createHash('sha256').update(token).digest('hex')
             const rows = await sql`
+                WITH matched AS (
+                    SELECT id, user_id, scopes, last_used_at
+                    FROM mcp_tokens
+                    WHERE token_hash = ${tokenHash}
+                      AND revoked_at IS NULL
+                    LIMIT 1
+                ),
+                touched AS (
+                    UPDATE mcp_tokens mt
+                    SET last_used_at = NOW()
+                    FROM matched m
+                    WHERE mt.id = m.id
+                      AND (m.last_used_at IS NULL OR m.last_used_at < NOW() - INTERVAL '1 minute')
+                    RETURNING mt.id
+                )
                 SELECT
-                    mt.id AS token_id,
-                    mt.scopes,
-                    mt.last_used_at,
+                    m.id AS token_id,
+                    m.scopes,
                     u.id,
                     u.username,
                     u.email
-                FROM mcp_tokens mt
-                JOIN users u ON u.id = mt.user_id
-                WHERE mt.token_hash = ${tokenHash}
-                  AND mt.revoked_at IS NULL
-                LIMIT 1
+                FROM matched m
+                JOIN users u ON u.id = m.user_id
             `
             if (rows.length === 0) return null
             const row = rows[0]
@@ -273,7 +284,6 @@ function createApiHandler(options = {}) {
             return {
                 type: 'api_key',
                 tokenId: Number(row.token_id),
-                lastUsedAt: row.last_used_at,
                 scopes: scopeSet,
                 user: {
                     id: Number(row.id),
@@ -391,13 +401,6 @@ function createApiHandler(options = {}) {
                             message: 'Unauthorized. Provide a valid Tasky MCP API key via Authorization: Bearer tsk_...'
                         }
                     })
-                }
-
-                if (
-                    mcpAuth.type === 'api_key' &&
-                    (!mcpAuth.lastUsedAt || Date.now() - new Date(mcpAuth.lastUsedAt).getTime() > 60000)
-                ) {
-                    await sql`UPDATE mcp_tokens SET last_used_at = NOW() WHERE id = ${mcpAuth.tokenId}`
                 }
 
                 const mcpBody = parseBody(req)
@@ -1028,26 +1031,25 @@ function createApiHandler(options = {}) {
                 const scopesCheck = validateMcpTokenScopes(body.scopes)
                 if (scopesCheck.error) return res.status(400).json({ error: scopesCheck.error })
 
-                const countRows = await sql`
-                    SELECT count(*)::int AS cnt
-                    FROM mcp_tokens
-                    WHERE user_id = ${userId} AND revoked_at IS NULL
-                `
-                if (Number(countRows[0]?.cnt || 0) >= 20) {
-                    return res.status(400).json({ error: 'Maximum of 20 active MCP keys reached. Revoke an unused key first.' })
-                }
-
                 const rawToken = 'tsk_' + crypto.randomBytes(32).toString('base64url')
                 const tokenPrefix = rawToken.slice(0, 12)
                 const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex')
 
-                const [inserted] = await sql`
+                const insertedRows = await sql`
                     INSERT INTO mcp_tokens (user_id, name, token_prefix, token_hash, scopes)
-                    VALUES (${userId}, ${nameCheck.value}, ${tokenPrefix}, ${tokenHash}, ${scopesCheck.value})
+                    SELECT ${userId}, ${nameCheck.value}, ${tokenPrefix}, ${tokenHash}, ${scopesCheck.value}
+                    WHERE (
+                        SELECT count(*)
+                        FROM mcp_tokens
+                        WHERE user_id = ${userId} AND revoked_at IS NULL
+                    ) < 20
                     RETURNING id, name, token_prefix, scopes, last_used_at, created_at
                 `
+                if (insertedRows.length === 0) {
+                    return res.status(400).json({ error: 'Maximum of 20 active MCP keys reached. Revoke an unused key first.' })
+                }
 
-                return res.json({ message: 'success', token: rawToken, key: inserted })
+                return res.json({ message: 'success', token: rawToken, key: insertedRows[0] })
             }
 
             if (path === '/mcp_tokens/revoke' && method === 'POST') {
