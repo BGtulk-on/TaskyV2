@@ -91,6 +91,27 @@
   gap: 15px;
 }
 
+.mcp-btn {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: #666;
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 6px;
+  transition: color 0.2s;
+}
+
+.mcp-btn:focus-visible {
+  outline: 2px solid #f16a50;
+  outline-offset: 2px;
+}
+
+.mcp-btn.active {
+  color: #f16a50;
+}
+
 .help-btn {
   background: transparent;
   border: none;
@@ -142,6 +163,7 @@
 }
 
 @media (hover: hover) {
+  .mcp-btn:hover,
   .help-btn:hover,
   .settings-btn:hover {
     color: wheat;
@@ -1255,7 +1277,33 @@
   }
 }
 
+.settings-mcp-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  padding: 10px;
+  background: #1a1a1a;
+  border: 1px solid #2a2a2a;
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: left;
+  color: #888;
+  transition: border-color 0.2s, background-color 0.2s, color 0.2s;
+}
+
+.settings-mcp-row:focus-visible {
+  outline: 2px solid #f16a50;
+  outline-offset: 2px;
+}
+
 @media (hover: hover) {
+  .settings-mcp-row:hover {
+    background: #222;
+    border-color: #444;
+    color: wheat;
+  }
+
   .tutorial-cta-btn:hover {
     background: #e25a40;
   }

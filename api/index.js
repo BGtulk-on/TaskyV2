@@ -23,8 +23,9 @@ module.exports = async (req, res) => {
     res.setHeader('Referrer-Policy', 'no-referrer')
 
     res.setHeader('Access-Control-Allow-Origin', process.env.CORS_ORIGIN || '*')
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization')
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-API-Key, Accept, MCP-Protocol-Version, Mcp-Session-Id')
+    res.setHeader('Access-Control-Expose-Headers', 'MCP-Protocol-Version')
 
     if ((req.method || 'GET').toUpperCase() === 'OPTIONS') {
         return res.status(200).end()

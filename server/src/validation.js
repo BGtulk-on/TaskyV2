@@ -189,17 +189,60 @@ function validateTaskDetailField(field, value) {
     }
 }
 
+function validateMcpTokenName(name) {
+    if (typeof name !== 'string') {
+        return { error: 'Key name is required' }
+    }
+    const trimmed = name.trim()
+    if (trimmed.length === 0) {
+        return { error: 'Key name is required' }
+    }
+    if (trimmed.length > 50 || trimmed.includes('\0')) {
+        return { error: 'Key name must be 1 to 50 characters' }
+    }
+    return { value: trimmed }
+}
+
+function validateMcpTokenScopes(scopes) {
+    if (scopes === undefined || scopes === null || scopes === '') {
+        return { value: 'read,write' }
+    }
+    if (typeof scopes !== 'string') {
+        return { error: 'Invalid scope (expected "read,write" or "read")' }
+    }
+    const normalized = scopes.trim().toLowerCase()
+    if (normalized === 'full' || normalized === 'read,write') {
+        return { value: 'read,write' }
+    }
+    if (normalized === 'read' || normalized === 'readonly' || normalized === 'read-only') {
+        return { value: 'read' }
+    }
+    return { error: 'Invalid scope (expected "read,write" or "read")' }
+}
+
+function validateCommentBody(body) {
+    const content = typeof body === 'string' ? body.trim() : ''
+    if (!content || content.length > 4000 || content.includes('\0')) {
+        return { error: 'Comments must contain 1 to 4000 characters.' }
+    }
+    return { value: content }
+}
+
 module.exports = {
     ALLOWED_DETAIL_FIELDS,
     MAX_PROFILE_PIC_URL_LEN,
     MAX_PROFILE_PIC_DATA_LEN,
     parsePositiveInt,
     coerceFlag,
+    isValidIsoDate,
     validateUsername,
     validateEmail,
     validatePassword,
     validateProfilePic,
     validateTaskName,
     validateAssignedTo,
-    validateTaskDetailField
+    validateTaskDetailField,
+    validateMcpTokenName,
+    validateMcpTokenScopes,
+    validateCommentBody
 }

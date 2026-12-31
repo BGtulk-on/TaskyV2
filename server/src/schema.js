@@ -1,4 +1,4 @@
-const CURRENT_SCHEMA_VERSION = 3
+const CURRENT_SCHEMA_VERSION = 4
 
 async function initDb(sql) {
     try {
@@ -10,6 +10,8 @@ async function initDb(sql) {
                 to_regclass('public.task_shares') AS t_shares,
                 to_regclass('public.task_comments') AS t_comments,
                 to_regclass('public.idx_task_comments_task_id_id') AS i_comments,
+                to_regclass('public.mcp_tokens') AS t_mcp_tokens,
+                to_regclass('public.idx_mcp_tokens_user_id') AS i_mcp_tokens_u,
                 to_regclass('public.revoked_tokens') AS t_revoked,
                 to_regclass('public.rate_limits') AS t_rates,
                 to_regclass('public.idx_tsk_list_user_parent') AS i_tasks_up,
@@ -25,6 +27,8 @@ async function initDb(sql) {
             meta[0].t_shares &&
             meta[0].t_comments &&
             meta[0].i_comments &&
+            meta[0].t_mcp_tokens &&
+            meta[0].i_mcp_tokens_u &&
             meta[0].t_revoked &&
             meta[0].t_rates &&
             meta[0].i_tasks_up &&
@@ -84,6 +88,19 @@ async function initDb(sql) {
                 body TEXT NOT NULL,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 edited_at TIMESTAMPTZ
+            )
+        `,
+        sql`
+            CREATE TABLE IF NOT EXISTS mcp_tokens (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                token_prefix TEXT NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                scopes TEXT NOT NULL DEFAULT 'read,write',
+                last_used_at TIMESTAMPTZ,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                revoked_at TIMESTAMPTZ
             )
         `,
         sql`
@@ -241,6 +258,7 @@ async function initDb(sql) {
         sql`CREATE INDEX IF NOT EXISTS idx_task_shares_user_id ON task_shares(user_id)`,
         sql`CREATE INDEX IF NOT EXISTS idx_task_shares_user_task ON task_shares(user_id, task_id)`,
         sql`CREATE INDEX IF NOT EXISTS idx_task_comments_task_id_id ON task_comments(task_id, id)`,
+        sql`CREATE INDEX IF NOT EXISTS idx_mcp_tokens_user_id ON mcp_tokens(user_id)`,
         sql`CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires_at ON revoked_tokens(expires_at)`,
         sql`CREATE INDEX IF NOT EXISTS idx_rate_limits_reset_at ON rate_limits(reset_at)`
     ])

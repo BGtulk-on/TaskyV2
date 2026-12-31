@@ -182,7 +182,7 @@ async function computeTreeDigest(sql, userId) {
 }
 
 async function deleteTaskSubtree(sql, taskId) {
-    await sql`
+    const rows = await sql`
         WITH RECURSIVE SubTasks AS (
             SELECT id FROM tsk_list WHERE id = ${taskId}
             UNION
@@ -195,7 +195,40 @@ async function deleteTaskSubtree(sql, taskId) {
         )
         DELETE FROM tsk_list
         WHERE id IN (SELECT id FROM SubTasks)
+        RETURNING id
     `
+    return rows.map(r => Number(r.id))
+}
+
+async function isDescendantTask(sql, ancestorId, candidateId) {
+    if (Number(ancestorId) === Number(candidateId)) return true
+    const rows = await sql`
+        WITH RECURSIVE SubTasks AS (
+            SELECT id FROM tsk_list WHERE id = ${ancestorId}
+            UNION
+            SELECT t.id FROM tsk_list t
+            JOIN SubTasks st ON t.parent_id = st.id
+        )
+        SELECT EXISTS (SELECT 1 FROM SubTasks WHERE id = ${candidateId}) AS is_descendant
+    `
+    return Boolean(rows[0]?.is_descendant)
+}
+
+async function updateSubtreeDone(sql, taskId, isDone) {
+    const rows = await sql`
+        WITH RECURSIVE SubTasks AS (
+            SELECT id FROM tsk_list WHERE id = ${taskId}
+            UNION
+            SELECT t.id FROM tsk_list t
+            JOIN SubTasks st ON t.parent_id = st.id
+        )
+        UPDATE tsk_list
+        SET is_done = ${isDone}
+        WHERE id IN (SELECT id FROM SubTasks)
+          AND id <> ${taskId}
+        RETURNING id
+    `
+    return rows.map(r => Number(r.id))
 }
 
 async function propagateUsernameRename(sql, oldUsername, newUsername) {
@@ -224,5 +257,7 @@ module.exports = {
     computeDigestFromTasks,
     computeTreeDigest,
     deleteTaskSubtree,
+    isDescendantTask,
+    updateSubtreeDone,
     propagateUsernameRename
 }

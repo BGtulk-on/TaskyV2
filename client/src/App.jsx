@@ -12,6 +12,7 @@ import './App.css'
 const GuestPage = lazy(() => import('./GuestPage'))
 const SettingsModal = lazy(() => import('./components/SettingsModal'))
 const HelpModal = lazy(() => import('./components/HelpModal'))
+const McpModal = lazy(() => import('./components/McpModal'))
 
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID
 
@@ -76,6 +77,7 @@ function App() {
   const [isCreatingSubmitting, setIsCreatingSubmitting] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [showHelp, setShowHelp] = useState(false)
+  const [showMcp, setShowMcp] = useState(false)
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [showLanding, setShowLanding] = useState(true)
   const [showGuest, setShowGuest] = useState(false)
@@ -118,7 +120,7 @@ function App() {
   useEffect(() => { userRef.current = user }, [user])
   useEffect(() => { tokenRef.current = token }, [token])
   useEffect(() => { prefsRef.current = prefs }, [prefs])
-  useEffect(() => { modalOpenRef.current = showHelp || showSettings }, [showHelp, showSettings])
+  useEffect(() => { modalOpenRef.current = showHelp || showSettings || showMcp }, [showHelp, showSettings, showMcp])
 
   useEffect(() => {
     try {
@@ -220,6 +222,7 @@ function App() {
       setIsCreatingRoot(false)
       setShowSettings(false)
       setShowHelp(false)
+      setShowMcp(false)
       setHasLoaded(false)
       setTreeStale(false)
       setLoadError("")
@@ -819,6 +822,21 @@ function App() {
           <div className="header-actions">
             <button
               type="button"
+              onClick={(e) => { e.stopPropagation(); setShowMcp(true) }}
+              title="Connect AI Agents (MCP)"
+              aria-label="Connect AI Agents (MCP)"
+              aria-expanded={showMcp}
+              className={`mcp-btn ${showMcp ? "active" : ""}`}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 22v-5" />
+                <path d="M9 8V2" />
+                <path d="M15 8V2" />
+                <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
+              </svg>
+            </button>
+            <button
+              type="button"
               onClick={(e) => { e.stopPropagation(); setShowHelp(true) }}
               title="Help guide"
               aria-label="Help guide"
@@ -966,6 +984,12 @@ function App() {
           )}
         </div>
 
+        {showMcp && (
+          <Suspense fallback={null}>
+            <McpModal onClose={() => setShowMcp(false)} />
+          </Suspense>
+        )}
+
         {showHelp && (
           <Suspense fallback={null}>
             <HelpModal
@@ -982,6 +1006,7 @@ function App() {
               onUpdate={handleProfileUpdate}
               prefs={prefs}
               onPrefUpdate={setPrefs}
+              onOpenMcp={() => { setShowSettings(false); setShowMcp(true) }}
               onClose={() => setShowSettings(false)}
             />
           </Suspense>

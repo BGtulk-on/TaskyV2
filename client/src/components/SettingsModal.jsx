@@ -3,7 +3,7 @@ import axios from 'axios'
 import { compressAvatarFile } from '../utils/image'
 import { validateUsername, validatePassword } from '../utils/validation'
 
-function SettingsModal({ user, onUpdate, prefs, onPrefUpdate, onClose }) {
+function SettingsModal({ user, onUpdate, prefs, onPrefUpdate, onOpenMcp, onClose }) {
   const [tab, setTab] = useState("profile")
   const [editForm, setEditForm] = useState({
     username: user.username,
@@ -173,6 +173,7 @@ function SettingsModal({ user, onUpdate, prefs, onPrefUpdate, onClose }) {
               <div className="user-id-box">
                 User ID: {user.id}
               </div>
+
             </div>
           )}
 
@@ -261,6 +262,22 @@ function SettingsModal({ user, onUpdate, prefs, onPrefUpdate, onClose }) {
                   </div>
                 </div>
               </div>
+
+              {onOpenMcp && (
+                <button
+                  type="button"
+                  className="settings-mcp-row"
+                  onClick={onOpenMcp}
+                >
+                  <div className="pref-text">
+                    <span className="pref-label">AI Agents (MCP)</span>
+                    <span className="pref-desc">Manage API keys &amp; agent setup</span>
+                  </div>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <polyline points="9 18 15 12 9 6" />
+                  </svg>
+                </button>
+              )}
 
             </div>
           )}

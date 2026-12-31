@@ -30,7 +30,9 @@ app.use(helmet({
 }))
 app.use(cors({
     origin: allowedOrigins,
-    methods: ['GET', 'POST'],
+    methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-API-Key', 'Accept', 'MCP-Protocol-Version', 'Mcp-Session-Id'],
+    exposedHeaders: ['MCP-Protocol-Version'],
     credentials: true
 }))
 app.use(express.json({ limit: '2mb' }))

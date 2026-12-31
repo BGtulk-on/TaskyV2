@@ -1,5 +1,7 @@
 const AUTH_PATHS = new Set(['/login', '/register', '/login_google', '/login_github'])
+const MCP_PATHS = new Set(['/mcp'])
 const AUTH_LIMIT = { max: 10, windowMs: 60 * 1000 }
+const MCP_LIMIT = { max: 600, windowMs: 15 * 60 * 1000 }
 const GENERAL_LIMIT = { max: 300, windowMs: 15 * 60 * 1000 }
 
 function getClientIp(req) {
@@ -48,9 +50,18 @@ async function checkRateLimit(sql, { key, max, windowMs }) {
 
 async function checkRateLimitForRequest(sql, req, path) {
     const ip = getClientIp(req)
-    const isAuth = AUTH_PATHS.has(path)
-    const limit = isAuth ? AUTH_LIMIT : GENERAL_LIMIT
-    const key = `${isAuth ? 'auth' : 'gen'}:${ip}`
+    let limit = GENERAL_LIMIT
+    let bucket = 'gen'
+
+    if (AUTH_PATHS.has(path)) {
+        limit = AUTH_LIMIT
+        bucket = 'auth'
+    } else if (MCP_PATHS.has(path)) {
+        limit = MCP_LIMIT
+        bucket = 'mcp'
+    }
+
+    const key = `${bucket}:${ip}`
 
     return checkRateLimit(sql, {
         key,
@@ -73,7 +84,9 @@ async function enforceRateLimit(sql, req, res, path) {
 
 module.exports = {
     AUTH_PATHS,
+    MCP_PATHS,
     AUTH_LIMIT,
+    MCP_LIMIT,
     GENERAL_LIMIT,
     getClientIp,
     checkRateLimit,

@@ -9,6 +9,7 @@
         "install-all": "cd server && npm install && cd ../client && npm install",
         "build": "cd client && npm run build",
         "test": "cd server && npm test",
+        "mcp": "node server/mcp-stdio.js",
         "postinstall": "npm run install-all"
     },
     "keywords": [],

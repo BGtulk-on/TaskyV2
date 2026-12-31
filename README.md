@@ -63,7 +63,71 @@ Tasky is a task management application built for hierarchical organization and t
 
 ### Automatic Database Initialization
 
-No manual migrations are required. On Express startup (and lazily once per cold start in Vercel serverless mode), `initDb()` in `server/src/schema.js` idempotently creates the `users`, `tsk_list`, `task_shares`, `revoked_tokens`, and `rate_limits` tables, adds foreign keys and unique constraints safely on existing databases (after cleaning orphaned or duplicate `task_shares` rows), and creates the required indexes.
+No manual migrations are required. On Express startup (and lazily once per cold start in Vercel serverless mode), `initDb()` in `server/src/schema.js` idempotently creates the `users`, `tsk_list`, `task_shares`, `task_comments`, `mcp_tokens`, `revoked_tokens`, and `rate_limits` tables, adds foreign keys and unique constraints safely on existing databases (after cleaning orphaned or duplicate `task_shares` rows), and creates the required indexes.
+
+## MCP Server (AI Agent Connection)
+
+Tasky includes a stateless Streamable HTTP **Model Context Protocol (MCP)** server at `POST /api/mcp` (live: `https://tasky.bgtulk.dev/api/mcp`) that works on both Express and Vercel serverless runtimes.
+
+### API Keys & Scoping
+
+Open the **AI Agents (MCP)** icon in the Tasky header (or **Settings → Preferences → AI Agents (MCP)**) to create and revoke personal API keys (`tsk_...`):
+
+- **Full access (`read,write`)**: Agents can inspect, search, create nested task trees, batch update, move, cascade-complete, comment, share, and delete tasks.
+- **Read-only (`read`)**: Agents can only inspect the workspace, search tasks, read task details, read comments, and check the sync digest.
+
+Keys are stored as SHA-256 hashes in PostgreSQL, shown once on creation, and can only access `/api/mcp` (never REST account-management routes).
+
+### Quick Setup
+
+**Claude Code**
+
+```bash
+claude mcp add --transport http tasky https://tasky.bgtulk.dev/api/mcp --header "Authorization: Bearer <YOUR_TASKY_MCP_KEY>"
+```
+
+**Cursor (`.cursor/mcp.json`)**
+
+```json
+{
+  "mcpServers": {
+    "tasky": {
+      "url": "https://tasky.bgtulk.dev/api/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_TASKY_MCP_KEY>"
+      }
+    }
+  }
+}
+```
+
+**VS Code (`.vscode/mcp.json`)**
+
+```json
+{
+  "servers": {
+    "tasky": {
+      "type": "http",
+      "url": "https://tasky.bgtulk.dev/api/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_TASKY_MCP_KEY>"
+      }
+    }
+  }
+}
+```
+
+**Local stdio bridge (for stdio-only clients)**
+
+```bash
+TASKY_API_KEY=<YOUR_TASKY_MCP_KEY> TASKY_URL=https://tasky.bgtulk.dev/api/mcp npm run mcp
+```
+
+### Capabilities
+
+- **15 tools**: `get_workspace`, `search_tasks`, `get_task`, `list_comments`, `get_digest`, `create_task` (recursive nested `children` in one call), `update_task` (with optional `cascade_done`), `batch_update_tasks`, `move_task`, `delete_task`, `add_comment`, `update_comment`, `delete_comment`, `share_task`, `unshare_task`.
+- **6 resources**: `tasky://workspace`, `tasky://tasks/open`, `tasky://tasks/due`, `tasky://tasks/mine`, `tasky://task/{taskId}`, `tasky://task/{taskId}/comments`.
+- **4 prompts**: `daily_briefing`, `plan_project`, `work_on_task`, `triage_workspace`.
 
 ### Running the Application
 

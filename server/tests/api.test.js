@@ -151,7 +151,7 @@ describe('TaskyV2 Backend API integration tests', () => {
     })
 
     beforeEach(async () => {
-        await sql`TRUNCATE TABLE task_shares, tsk_list, revoked_tokens, rate_limits, users RESTART IDENTITY CASCADE`
+        await sql`TRUNCATE TABLE task_comments, task_shares, tsk_list, mcp_tokens, revoked_tokens, rate_limits, users RESTART IDENTITY CASCADE`
     })
 
     async function registerUser(username, email, password = 'Password1!', profile_pic) {
@@ -205,6 +205,7 @@ describe('TaskyV2 Backend API integration tests', () => {
 
     it('initializes schema idempotently, cleans orphan/duplicate shares, and cascades deletes', async () => {
         // Legacy-style tables missing FKs & unique constraint
+        await sql`DROP TABLE IF EXISTS mcp_tokens`
         await sql`DROP TABLE IF EXISTS task_comments`
         await sql`DROP TABLE IF EXISTS task_shares`
         await sql`DROP TABLE IF EXISTS tsk_list`
@@ -824,21 +825,21 @@ describe('TaskyV2 Backend API integration tests', () => {
         assert.equal(otherIp.status, 401)
     })
 
-    it('uses 1-round-trip initDb fast path, records schema_meta v3, and creates composite indexes', async () => {
+    it('uses 1-round-trip initDb fast path, records schema_meta v4, and creates composite indexes', async () => {
         const metaRows = await sql`SELECT id, version FROM schema_meta WHERE id = 1`
         assert.deepEqual(metaRows, [{ id: 1, version: CURRENT_SCHEMA_VERSION }])
-        assert.equal(CURRENT_SCHEMA_VERSION, 3)
+        assert.equal(CURRENT_SCHEMA_VERSION, 4)
 
         const indexRows = await sql`
             SELECT indexname
             FROM pg_indexes
             WHERE schemaname = 'public'
-              AND indexname IN ('idx_tsk_list_user_parent', 'idx_task_shares_user_task')
+              AND indexname IN ('idx_tsk_list_user_parent', 'idx_task_shares_user_task', 'idx_mcp_tokens_user_id')
             ORDER BY indexname
         `
         assert.deepEqual(
             indexRows.map(r => r.indexname),
-            ['idx_task_shares_user_task', 'idx_tsk_list_user_parent']
+            ['idx_mcp_tokens_user_id', 'idx_task_shares_user_task', 'idx_tsk_list_user_parent']
         )
 
         let queryCount = 0

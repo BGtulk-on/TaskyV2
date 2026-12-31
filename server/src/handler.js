@@ -7,6 +7,11 @@ const axios = require('axios')
 const { initDb } = require('./schema')
 const { AUTH_PATHS, checkRateLimitForRequest, enforceRateLimit } = require('./rateLimit')
 const {
+    handleMcpJsonRpc,
+    DEFAULT_PROTOCOL_VERSION,
+    SUPPORTED_PROTOCOL_VERSIONS
+} = require('./mcp')
+const {
     parsePositiveInt,
     coerceFlag,
     validateUsername,
@@ -15,7 +20,9 @@ const {
     validateProfilePic,
     validateTaskName,
     validateAssignedTo,
-    validateTaskDetailField
+    validateTaskDetailField,
+    validateMcpTokenName,
+    validateMcpTokenScopes
 } = require('./validation')
 const {
     canAccessTask,
@@ -62,6 +69,28 @@ function extractBearerToken(headers) {
     const parts = auth.trim().split(/\s+/)
     if (parts.length !== 2 || parts[0].toLowerCase() !== 'bearer') return null
     return parts[1] || null
+}
+
+function extractApiToken(headers) {
+    const bearer = extractBearerToken(headers)
+    if (bearer) return bearer
+    if (!headers) return null
+    const apiKey = headers['x-api-key'] || headers['X-API-Key']
+    if (typeof apiKey === 'string' && apiKey.trim()) {
+        return apiKey.trim()
+    }
+    return null
+}
+
+function getHeaderValue(headers, name) {
+    if (!headers) return ''
+    const lower = name.toLowerCase()
+    for (const [key, val] of Object.entries(headers)) {
+        if (key.toLowerCase() === lower) {
+            return Array.isArray(val) ? String(val[0] || '') : String(val || '')
+        }
+    }
+    return ''
 }
 
 function getTokenKey(token, decoded) {
@@ -193,8 +222,7 @@ function createApiHandler(options = {}) {
         )
     }
 
-    function verifyTokenLocally(req) {
-        const token = extractBearerToken(req.headers)
+    function verifyJwtStringLocally(token) {
         if (!token) return null
 
         let decoded
@@ -209,6 +237,71 @@ function createApiHandler(options = {}) {
         }
 
         return { token, decoded, key: getTokenKey(token, decoded) }
+    }
+
+    function verifyTokenLocally(req) {
+        return verifyJwtStringLocally(extractBearerToken(req.headers))
+    }
+
+    async function authenticateMcpToken(token) {
+        if (!token) return null
+
+        if (token.startsWith('tsk_')) {
+            const tokenHash = crypto.createHash('sha256').update(token).digest('hex')
+            const rows = await sql`
+                SELECT
+                    mt.id AS token_id,
+                    mt.scopes,
+                    mt.last_used_at,
+                    u.id,
+                    u.username,
+                    u.email
+                FROM mcp_tokens mt
+                JOIN users u ON u.id = mt.user_id
+                WHERE mt.token_hash = ${tokenHash}
+                  AND mt.revoked_at IS NULL
+                LIMIT 1
+            `
+            if (rows.length === 0) return null
+            const row = rows[0]
+            const scopeSet = new Set(
+                String(row.scopes || 'read,write')
+                    .split(',')
+                    .map(s => s.trim().toLowerCase())
+                    .filter(Boolean)
+            )
+            return {
+                type: 'api_key',
+                tokenId: Number(row.token_id),
+                lastUsedAt: row.last_used_at,
+                scopes: scopeSet,
+                user: {
+                    id: Number(row.id),
+                    username: row.username,
+                    email: row.email
+                }
+            }
+        }
+
+        const localJwt = verifyJwtStringLocally(token)
+        if (!localJwt) return null
+
+        const [revokedRows, userRows] = await Promise.all([
+            sql`SELECT 1 FROM revoked_tokens WHERE jti = ${localJwt.key}`,
+            sql`SELECT id, username, email FROM users WHERE id = ${localJwt.decoded.id}`
+        ])
+        if (revokedRows.length > 0 || userRows.length === 0) return null
+
+        const userRow = userRows[0]
+        return {
+            type: 'jwt',
+            scopes: new Set(['read', 'write']),
+            user: {
+                id: Number(userRow.id),
+                username: userRow.username,
+                email: userRow.email
+            }
+        }
     }
 
     async function updateDetailColumn(id, field, value) {
@@ -258,6 +351,100 @@ function createApiHandler(options = {}) {
                 return req.query[name]
             }
             return searchParams.get(name)
+        }
+
+        if (path === '/mcp') {
+            if (method !== 'POST') {
+                res.setHeader('Allow', 'POST, OPTIONS')
+                return res.status(405).json({
+                    error: 'Method Not Allowed. Use POST for stateless Streamable HTTP MCP requests.'
+                })
+            }
+
+            try {
+                await ensureDb()
+
+                const apiToken = extractApiToken(req.headers)
+                const [rateLimitResult, mcpAuth] = await Promise.all([
+                    rateLimitEnabled
+                        ? checkRateLimitForRequest(sql, req, '/mcp')
+                        : Promise.resolve({ allowed: true }),
+                    authenticateMcpToken(apiToken)
+                ])
+
+                if (!rateLimitResult.allowed) {
+                    res.setHeader('Retry-After', String(rateLimitResult.retryAfter))
+                    return res.status(429).json({
+                        jsonrpc: '2.0',
+                        id: null,
+                        error: { code: -32000, message: 'Too many requests. Please try again later.' }
+                    })
+                }
+
+                if (!mcpAuth) {
+                    res.setHeader('WWW-Authenticate', 'Bearer realm="tasky-mcp"')
+                    return res.status(401).json({
+                        jsonrpc: '2.0',
+                        id: null,
+                        error: {
+                            code: -32001,
+                            message: 'Unauthorized. Provide a valid Tasky MCP API key via Authorization: Bearer tsk_...'
+                        }
+                    })
+                }
+
+                if (
+                    mcpAuth.type === 'api_key' &&
+                    (!mcpAuth.lastUsedAt || Date.now() - new Date(mcpAuth.lastUsedAt).getTime() > 60000)
+                ) {
+                    await sql`UPDATE mcp_tokens SET last_used_at = NOW() WHERE id = ${mcpAuth.tokenId}`
+                }
+
+                const mcpBody = parseBody(req)
+                if (mcpBody === null) {
+                    return res.status(400).json({
+                        jsonrpc: '2.0',
+                        id: null,
+                        error: { code: -32700, message: 'Parse error: invalid JSON' }
+                    })
+                }
+
+                const result = await handleMcpJsonRpc({
+                    sql,
+                    user: mcpAuth.user,
+                    scopes: mcpAuth.scopes,
+                    payload: mcpBody
+                })
+
+                const requestedHeaderVersion = getHeaderValue(req.headers, 'mcp-protocol-version').trim()
+                const responseProtocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requestedHeaderVersion)
+                    ? requestedHeaderVersion
+                    : (result.protocolVersion || DEFAULT_PROTOCOL_VERSION)
+                res.setHeader('MCP-Protocol-Version', responseProtocolVersion)
+
+                if (result.status === 202) {
+                    return res.status(202).end()
+                }
+
+                const acceptHeader = getHeaderValue(req.headers, 'accept').toLowerCase()
+                const wantsSseOnly = acceptHeader.includes('text/event-stream') &&
+                    !acceptHeader.includes('application/json') &&
+                    !acceptHeader.includes('*/*')
+
+                if (wantsSseOnly) {
+                    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
+                    return res.status(200).end(`event: message\ndata: ${JSON.stringify(result.body)}\n\n`)
+                }
+
+                return res.status(200).json(result.body)
+            } catch (err) {
+                console.error(err)
+                return res.status(500).json({
+                    jsonrpc: '2.0',
+                    id: null,
+                    error: { code: -32603, message: 'Internal server error' }
+                })
+            }
         }
 
         const body = parseBody(req)
@@ -822,6 +1009,61 @@ function createApiHandler(options = {}) {
                     ORDER BY u.id
                 `
                 return res.json({ data: rows })
+            }
+
+            if (path === '/mcp_tokens' && method === 'GET') {
+                const rows = await sql`
+                    SELECT id, name, token_prefix, scopes, last_used_at, created_at
+                    FROM mcp_tokens
+                    WHERE user_id = ${userId} AND revoked_at IS NULL
+                    ORDER BY created_at DESC, id DESC
+                `
+                return res.json({ data: rows })
+            }
+
+            if (path === '/mcp_tokens' && method === 'POST') {
+                const nameCheck = validateMcpTokenName(body.name)
+                if (nameCheck.error) return res.status(400).json({ error: nameCheck.error })
+
+                const scopesCheck = validateMcpTokenScopes(body.scopes)
+                if (scopesCheck.error) return res.status(400).json({ error: scopesCheck.error })
+
+                const countRows = await sql`
+                    SELECT count(*)::int AS cnt
+                    FROM mcp_tokens
+                    WHERE user_id = ${userId} AND revoked_at IS NULL
+                `
+                if (Number(countRows[0]?.cnt || 0) >= 20) {
+                    return res.status(400).json({ error: 'Maximum of 20 active MCP keys reached. Revoke an unused key first.' })
+                }
+
+                const rawToken = 'tsk_' + crypto.randomBytes(32).toString('base64url')
+                const tokenPrefix = rawToken.slice(0, 12)
+                const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex')
+
+                const [inserted] = await sql`
+                    INSERT INTO mcp_tokens (user_id, name, token_prefix, token_hash, scopes)
+                    VALUES (${userId}, ${nameCheck.value}, ${tokenPrefix}, ${tokenHash}, ${scopesCheck.value})
+                    RETURNING id, name, token_prefix, scopes, last_used_at, created_at
+                `
+
+                return res.json({ message: 'success', token: rawToken, key: inserted })
+            }
+
+            if (path === '/mcp_tokens/revoke' && method === 'POST') {
+                const id = parsePositiveInt(body.id)
+                if (!id) return res.status(400).json({ error: 'Invalid key id' })
+
+                const rows = await sql`
+                    UPDATE mcp_tokens
+                    SET revoked_at = NOW()
+                    WHERE id = ${id} AND user_id = ${userId} AND revoked_at IS NULL
+                    RETURNING id
+                `
+                if (rows.length === 0) {
+                    return res.status(404).json({ error: 'MCP key not found' })
+                }
+                return res.json({ message: 'revoked', id: Number(rows[0].id) })
             }
 
             if (path === '/rem_contr' && method === 'POST') {
