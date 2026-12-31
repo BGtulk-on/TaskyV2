@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import axios from 'axios'
-import { GoogleOAuthProvider, GoogleLogin } from '@react-oauth/google'
+import { GoogleLogin } from '@react-oauth/google'
 import { compressAvatarFile } from '../utils/image'
 import { validateUsername, validatePassword, validateEmail } from '../utils/validation'
 import './Auth.css'
@@ -255,18 +255,16 @@ function Auth({ onLogin, onGuest, authError = '', onClearAuthError }) {
                 {GOOGLE_CLIENT_ID && (
                     <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '10px' }}>
                         <div style={{ width: '100%', display: 'flex', justifyContent: 'center' }}>
-                            <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
-                                <GoogleLogin
-                                    onSuccess={handleGoogleSuccess}
-                                    onError={() => {
-                                        clearErrors()
-                                        setErr("Google Login Failed")
-                                    }}
-                                    theme="filled_black"
-                                    shape="pill"
-                                    width="250"
-                                />
-                            </GoogleOAuthProvider>
+                            <GoogleLogin
+                                onSuccess={handleGoogleSuccess}
+                                onError={() => {
+                                    clearErrors()
+                                    setErr("Google Login Failed")
+                                }}
+                                theme="filled_black"
+                                shape="pill"
+                                width="250"
+                            />
                         </div>
                     </div>
                 )}

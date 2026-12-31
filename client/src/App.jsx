@@ -2,14 +2,17 @@ import { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } fro
 import axios from 'axios'
 import TaskTree from './components/TaskTree'
 import TaskContext, { createTaskUiStore } from './context/TaskContext'
+import { GoogleOAuthProvider } from '@react-oauth/google'
 import { Analytics } from "@vercel/analytics/react"
 import { buildTree, collectSubtreeIds } from './utils/tree'
+import Landing from './Landing'
+import Auth from './components/Auth'
 import './App.css'
 
-const Landing = lazy(() => import('./Landing'))
-const Auth = lazy(() => import('./components/Auth'))
 const GuestPage = lazy(() => import('./GuestPage'))
 const SettingsModal = lazy(() => import('./components/SettingsModal'))
+
+const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID
 
 const DEFAULT_PREFS = {
   sort: "newest",
@@ -742,24 +745,22 @@ function App() {
       </Suspense>
     )
   }
-  if (!user && showLanding) {
-    return (
-      <Suspense fallback={null}>
-        <Landing onGo={() => setShowLanding(false)} />
-      </Suspense>
-    )
-  }
   if (!user) {
-    return (
-      <Suspense fallback={null}>
-        <Auth
-          onLogin={handleLogin}
-          onGuest={() => setShowGuest(true)}
-          authError={authError}
-          onClearAuthError={() => setAuthError("")}
-        />
-      </Suspense>
+    const content = showLanding ? (
+      <Landing onGo={() => setShowLanding(false)} />
+    ) : (
+      <Auth
+        onLogin={handleLogin}
+        onGuest={() => setShowGuest(true)}
+        authError={authError}
+        onClearAuthError={() => setAuthError("")}
+      />
     )
+    return GOOGLE_CLIENT_ID ? (
+      <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
+        {content}
+      </GoogleOAuthProvider>
+    ) : content
   }
 
   return (
