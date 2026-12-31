@@ -5,7 +5,7 @@ const { OAuth2Client } = require('google-auth-library')
 const axios = require('axios')
 
 const { initDb } = require('./schema')
-const { enforceRateLimit } = require('./rateLimit')
+const { AUTH_PATHS, checkRateLimitForRequest, enforceRateLimit } = require('./rateLimit')
 const {
     parsePositiveInt,
     coerceFlag,
@@ -21,6 +21,7 @@ const {
     canAccessTask,
     canDeleteTask,
     getVisibleTasks,
+    computeDigestFromTasks,
     computeTreeDigest,
     deleteTaskSubtree,
     propagateUsernameRename
@@ -70,29 +71,37 @@ function getTokenKey(token, decoded) {
     return crypto.createHash('sha256').update(token).digest('hex')
 }
 
+function escapeLikePrefix(str) {
+    return str.replace(/[\\%_]/g, '\\$&')
+}
+
 async function generateUniqueUsername(sql, rawName) {
     const cleaned = String(rawName || 'user').replace(/\s+/g, '_').toLowerCase()
     const base = (cleaned.length > 10 ? cleaned.substring(0, 10) : cleaned) || 'user'
-    let candidate = base
+    const queryPrefix = base.length > 7 ? base.substring(0, 7) : base
+    const escapedPrefix = escapeLikePrefix(queryPrefix)
 
-    let existing = await sql`SELECT id FROM users WHERE username = ${candidate}`
-    let suffix = 1
+    const rows = await sql`
+        SELECT username FROM users
+        WHERE username = ${base} OR username LIKE ${escapedPrefix + '%'} ESCAPE '\\'
+    `
+    const taken = new Set(rows.map(r => r.username))
+    if (!taken.has(base)) {
+        return base
+    }
 
-    while (existing.length > 0 && suffix <= 100) {
+    for (let suffix = 1; suffix <= 100; suffix++) {
         const suffixStr = String(suffix)
         const availableLen = 10 - suffixStr.length
-        candidate = availableLen > 0
+        const candidate = availableLen > 0
             ? base.substring(0, availableLen) + suffixStr
             : crypto.randomBytes(5).toString('hex').substring(0, 10)
-        existing = await sql`SELECT id FROM users WHERE username = ${candidate}`
-        suffix++
+        if (!taken.has(candidate)) {
+            return candidate
+        }
     }
 
-    if (existing.length > 0) {
-        candidate = crypto.randomBytes(5).toString('hex').substring(0, 10)
-    }
-
-    return candidate
+    return crypto.randomBytes(5).toString('hex').substring(0, 10)
 }
 
 function sanitizeOAuthPicture(picture) {
@@ -184,7 +193,7 @@ function createApiHandler(options = {}) {
         )
     }
 
-    async function authenticateRequest(req) {
+    function verifyTokenLocally(req) {
         const token = extractBearerToken(req.headers)
         if (!token) return null
 
@@ -199,11 +208,7 @@ function createApiHandler(options = {}) {
             return null
         }
 
-        const key = getTokenKey(token, decoded)
-        const revoked = await sql`SELECT 1 FROM revoked_tokens WHERE jti = ${key}`
-        if (revoked.length > 0) return null
-
-        return { token, decoded, key }
+        return { token, decoded, key: getTokenKey(token, decoded) }
     }
 
     async function updateDetailColumn(id, field, value) {
@@ -235,6 +240,8 @@ function createApiHandler(options = {}) {
             return res.status(200).end()
         }
 
+        res.setHeader('Cache-Control', 'no-store')
+
         if (!resolvedJwtSecret || typeof resolvedJwtSecret !== 'string' || !resolvedJwtSecret.trim()) {
             console.error('JWT_SECRET is not configured')
             return res.status(500).json({ error: 'Server authentication is not configured' })
@@ -261,201 +268,219 @@ function createApiHandler(options = {}) {
         try {
             await ensureDb()
 
-            if (rateLimitEnabled) {
-                const allowed = await enforceRateLimit(sql, req, res, path)
-                if (!allowed) return
-            }
-
-            if (path === '/register' && method === 'POST') {
-                const usernameCheck = validateUsername(body.username)
-                if (usernameCheck.error) return res.status(400).json({ error: usernameCheck.error })
-
-                const emailCheck = validateEmail(body.email)
-                if (emailCheck.error) return res.status(400).json({ error: emailCheck.error })
-
-                const passwordCheck = validatePassword(body.password)
-                if (passwordCheck.error) return res.status(400).json({ error: passwordCheck.error })
-
-                const picCheck = validateProfilePic(body.profile_pic)
-                if (picCheck.error) return res.status(400).json({ error: picCheck.error })
-
-                const username = usernameCheck.value
-                const email = emailCheck.value
-                const profilePic = picCheck.omitted ? null : picCheck.value
-
-                const existing = await sql`
-                    SELECT username, email FROM users WHERE username = ${username} OR email = ${email}
-                `
-                if (existing.length > 0) {
-                    if (existing.some(r => r.username === username)) {
-                        return res.status(400).json({ error: 'Username already taken' })
-                    }
-                    if (existing.some(r => r.email === email)) {
-                        return res.status(400).json({ error: 'Email already in use' })
-                    }
+            if (AUTH_PATHS.has(path) && method === 'POST') {
+                if (rateLimitEnabled) {
+                    const allowed = await enforceRateLimit(sql, req, res, path)
+                    if (!allowed) return
                 }
 
-                const hash = await bcrypt.hash(passwordCheck.value, 10)
-                let inserted
-                try {
+                if (path === '/register') {
+                    const usernameCheck = validateUsername(body.username)
+                    if (usernameCheck.error) return res.status(400).json({ error: usernameCheck.error })
+
+                    const emailCheck = validateEmail(body.email)
+                    if (emailCheck.error) return res.status(400).json({ error: emailCheck.error })
+
+                    const passwordCheck = validatePassword(body.password)
+                    if (passwordCheck.error) return res.status(400).json({ error: passwordCheck.error })
+
+                    const picCheck = validateProfilePic(body.profile_pic)
+                    if (picCheck.error) return res.status(400).json({ error: picCheck.error })
+
+                    const username = usernameCheck.value
+                    const email = emailCheck.value
+                    const profilePic = picCheck.omitted ? null : picCheck.value
+
+                    const existing = await sql`
+                        SELECT username, email FROM users WHERE username = ${username} OR email = ${email}
+                    `
+                    if (existing.length > 0) {
+                        if (existing.some(r => r.username === username)) {
+                            return res.status(400).json({ error: 'Username already taken' })
+                        }
+                        if (existing.some(r => r.email === email)) {
+                            return res.status(400).json({ error: 'Email already in use' })
+                        }
+                    }
+
+                    const hash = await bcrypt.hash(passwordCheck.value, 10)
+                    let inserted
+                    try {
+                        const rows = await sql`
+                            INSERT INTO users (username, email, password, profile_pic)
+                            VALUES (${username}, ${email}, ${hash}, ${profilePic})
+                            RETURNING id, username, email, profile_pic
+                        `
+                        inserted = rows[0]
+                    } catch (err) {
+                        if (err && err.code === '23505') {
+                            return res.status(400).json({ error: 'Username or email already in use' })
+                        }
+                        throw err
+                    }
+
+                    const token = signToken(inserted)
+                    return res.json({ message: 'success', token, user: inserted })
+                }
+
+                if (path === '/login') {
+                    const identifier = typeof body.username === 'string' ? body.username.trim() : ''
+                    const password = typeof body.password === 'string' ? body.password : ''
+
+                    if (!identifier || !password) {
+                        return res.status(400).json({ error: 'Username and password are required' })
+                    }
+
                     const rows = await sql`
-                        INSERT INTO users (username, email, password, profile_pic)
-                        VALUES (${username}, ${email}, ${hash}, ${profilePic})
-                        RETURNING id, username, email, profile_pic
+                        SELECT id, username, email, password, profile_pic
+                        FROM users
+                        WHERE username = ${identifier} OR email = ${identifier}
                     `
-                    inserted = rows[0]
-                } catch (err) {
-                    if (err && err.code === '23505') {
-                        return res.status(400).json({ error: 'Username or email already in use' })
+                    if (rows.length === 0) {
+                        return res.status(401).json({ error: 'Invalid credentials' })
                     }
-                    throw err
-                }
 
-                const token = signToken(inserted)
-                return res.json({ message: 'success', token, user: inserted })
-            }
-
-            if (path === '/login' && method === 'POST') {
-                const identifier = typeof body.username === 'string' ? body.username.trim() : ''
-                const password = typeof body.password === 'string' ? body.password : ''
-
-                if (!identifier || !password) {
-                    return res.status(400).json({ error: 'Username and password are required' })
-                }
-
-                const rows = await sql`
-                    SELECT id, username, email, password, profile_pic
-                    FROM users
-                    WHERE username = ${identifier} OR email = ${identifier}
-                `
-                if (rows.length === 0) {
-                    return res.status(401).json({ error: 'Invalid credentials' })
-                }
-
-                const row = rows[0]
-                const same = await bcrypt.compare(password, row.password)
-                if (!same) {
-                    return res.status(401).json({ error: 'Invalid credentials' })
-                }
-
-                const user = {
-                    id: row.id,
-                    username: row.username,
-                    email: row.email,
-                    profile_pic: row.profile_pic
-                }
-                const token = signToken(user)
-                return res.json({ message: 'success', token, user })
-            }
-
-            if (path === '/login_google' && method === 'POST') {
-                if (typeof body.token !== 'string' || !body.token.trim()) {
-                    return res.status(400).json({ error: 'Google token is required' })
-                }
-
-                let payload
-                try {
-                    payload = await verifyGoogle(body.token)
-                } catch (err) {
-                    console.error(err)
-                    if (err && err.status === 500) {
-                        return res.status(500).json({ error: err.message })
+                    const row = rows[0]
+                    const same = await bcrypt.compare(password, row.password)
+                    if (!same) {
+                        return res.status(401).json({ error: 'Invalid credentials' })
                     }
-                    return res.status(400).json({ error: 'Google verify failed' })
+
+                    const user = {
+                        id: row.id,
+                        username: row.username,
+                        email: row.email,
+                        profile_pic: row.profile_pic
+                    }
+                    const token = signToken(user)
+                    return res.json({ message: 'success', token, user })
                 }
 
-                if (!payload || !payload.email || payload.email_verified === false) {
-                    return res.status(400).json({ error: 'Google account email is not verified' })
-                }
+                if (path === '/login_google') {
+                    if (typeof body.token !== 'string' || !body.token.trim()) {
+                        return res.status(400).json({ error: 'Google token is required' })
+                    }
 
-                const emailCheck = validateEmail(payload.email)
-                if (emailCheck.error) {
-                    return res.status(400).json({ error: 'Invalid email from Google account' })
-                }
-                const email = emailCheck.value
+                    let payload
+                    try {
+                        payload = await verifyGoogle(body.token)
+                    } catch (err) {
+                        console.error(err)
+                        if (err && err.status === 500) {
+                            return res.status(500).json({ error: err.message })
+                        }
+                        return res.status(400).json({ error: 'Google verify failed' })
+                    }
 
-                const rows = await sql`
-                    SELECT id, username, email, profile_pic FROM users WHERE email = ${email}
-                `
-                let user = rows[0]
+                    if (!payload || !payload.email || payload.email_verified === false) {
+                        return res.status(400).json({ error: 'Google account email is not verified' })
+                    }
 
-                if (!user) {
-                    const randomPassword = crypto.randomBytes(16).toString('hex')
-                    const hash = await bcrypt.hash(randomPassword, 10)
-                    const username = await generateUniqueUsername(sql, payload.name || email.split('@')[0])
-                    const picture = sanitizeOAuthPicture(payload.picture)
+                    const emailCheck = validateEmail(payload.email)
+                    if (emailCheck.error) {
+                        return res.status(400).json({ error: 'Invalid email from Google account' })
+                    }
+                    const email = emailCheck.value
 
-                    const inserted = await sql`
-                        INSERT INTO users (username, email, password, profile_pic)
-                        VALUES (${username}, ${email}, ${hash}, ${picture})
-                        RETURNING id, username, email, profile_pic
+                    const rows = await sql`
+                        SELECT id, username, email, profile_pic FROM users WHERE email = ${email}
                     `
-                    user = inserted[0]
+                    let user = rows[0]
+
+                    if (!user) {
+                        const randomPassword = crypto.randomBytes(16).toString('hex')
+                        const hash = await bcrypt.hash(randomPassword, 10)
+                        const username = await generateUniqueUsername(sql, payload.name || email.split('@')[0])
+                        const picture = sanitizeOAuthPicture(payload.picture)
+
+                        const inserted = await sql`
+                            INSERT INTO users (username, email, password, profile_pic)
+                            VALUES (${username}, ${email}, ${hash}, ${picture})
+                            RETURNING id, username, email, profile_pic
+                        `
+                        user = inserted[0]
+                    }
+
+                    const appToken = signToken(user)
+                    return res.json({ message: 'success', token: appToken, user })
                 }
 
-                const appToken = signToken(user)
-                return res.json({ message: 'success', token: appToken, user })
+                if (path === '/login_github') {
+                    if (typeof body.code !== 'string' || !body.code.trim()) {
+                        return res.status(400).json({ error: 'GitHub code is required' })
+                    }
+
+                    let ghData
+                    try {
+                        ghData = await exchangeGithub(body.code)
+                    } catch (err) {
+                        console.error(err)
+                        const status = err && err.status === 400 ? 400 : 500
+                        return res.status(status).json({
+                            error: status === 400 ? err.message : 'GitHub login server error'
+                        })
+                    }
+
+                    const emails = Array.isArray(ghData?.emails) ? ghData.emails : []
+                    const verifiedEmail =
+                        emails.find(e => e && e.primary && e.verified && e.email)?.email ||
+                        emails.find(e => e && e.verified && e.email)?.email ||
+                        null
+
+                    if (!verifiedEmail) {
+                        return res.status(400).json({ error: 'No verified email access on GitHub account' })
+                    }
+
+                    const emailCheck = validateEmail(verifiedEmail)
+                    if (emailCheck.error) {
+                        return res.status(400).json({ error: 'Invalid email from GitHub account' })
+                    }
+                    const email = emailCheck.value
+
+                    const rows = await sql`
+                        SELECT id, username, email, profile_pic FROM users WHERE email = ${email}
+                    `
+                    let user = rows[0]
+
+                    if (!user) {
+                        const randomPassword = crypto.randomBytes(16).toString('hex')
+                        const hash = await bcrypt.hash(randomPassword, 10)
+                        const username = await generateUniqueUsername(sql, ghData?.user?.login || email.split('@')[0])
+                        const picture = sanitizeOAuthPicture(ghData?.user?.avatar_url)
+
+                        const inserted = await sql`
+                            INSERT INTO users (username, email, password, profile_pic)
+                            VALUES (${username}, ${email}, ${hash}, ${picture})
+                            RETURNING id, username, email, profile_pic
+                        `
+                        user = inserted[0]
+                    }
+
+                    const appToken = signToken(user)
+                    return res.json({ message: 'success', token: appToken, user })
+                }
             }
 
-            if (path === '/login_github' && method === 'POST') {
-                if (typeof body.code !== 'string' || !body.code.trim()) {
-                    return res.status(400).json({ error: 'GitHub code is required' })
-                }
+            const localAuth = verifyTokenLocally(req)
+            const [rateLimitResult, revokedRows] = await Promise.all([
+                rateLimitEnabled
+                    ? checkRateLimitForRequest(sql, req, path)
+                    : Promise.resolve({ allowed: true }),
+                localAuth
+                    ? sql`SELECT 1 FROM revoked_tokens WHERE jti = ${localAuth.key}`
+                    : Promise.resolve([])
+            ])
 
-                let ghData
-                try {
-                    ghData = await exchangeGithub(body.code)
-                } catch (err) {
-                    console.error(err)
-                    const status = err && err.status === 400 ? 400 : 500
-                    return res.status(status).json({
-                        error: status === 400 ? err.message : 'GitHub login server error'
-                    })
-                }
-
-                const emails = Array.isArray(ghData?.emails) ? ghData.emails : []
-                const verifiedEmail =
-                    emails.find(e => e && e.primary && e.verified && e.email)?.email ||
-                    emails.find(e => e && e.verified && e.email)?.email ||
-                    null
-
-                if (!verifiedEmail) {
-                    return res.status(400).json({ error: 'No verified email access on GitHub account' })
-                }
-
-                const emailCheck = validateEmail(verifiedEmail)
-                if (emailCheck.error) {
-                    return res.status(400).json({ error: 'Invalid email from GitHub account' })
-                }
-                const email = emailCheck.value
-
-                const rows = await sql`
-                    SELECT id, username, email, profile_pic FROM users WHERE email = ${email}
-                `
-                let user = rows[0]
-
-                if (!user) {
-                    const randomPassword = crypto.randomBytes(16).toString('hex')
-                    const hash = await bcrypt.hash(randomPassword, 10)
-                    const username = await generateUniqueUsername(sql, ghData?.user?.login || email.split('@')[0])
-                    const picture = sanitizeOAuthPicture(ghData?.user?.avatar_url)
-
-                    const inserted = await sql`
-                        INSERT INTO users (username, email, password, profile_pic)
-                        VALUES (${username}, ${email}, ${hash}, ${picture})
-                        RETURNING id, username, email, profile_pic
-                    `
-                    user = inserted[0]
-                }
-
-                const appToken = signToken(user)
-                return res.json({ message: 'success', token: appToken, user })
+            if (!rateLimitResult.allowed) {
+                res.setHeader('Retry-After', String(rateLimitResult.retryAfter))
+                return res.status(429).json({ error: 'Too many requests. Please try again later.' })
             }
 
-            const auth = await authenticateRequest(req)
-            if (!auth) {
+            if (!localAuth || revokedRows.length > 0) {
                 return res.status(401).json({ error: 'Unauthorized' })
             }
+
+            const auth = localAuth
             const userId = auth.decoded.id
 
             if (path === '/logout' && method === 'POST') {
@@ -464,11 +489,13 @@ function createApiHandler(options = {}) {
                     : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
 
                 await sql`
+                    WITH pruned AS (
+                        DELETE FROM revoked_tokens WHERE expires_at < NOW()
+                    )
                     INSERT INTO revoked_tokens (jti, expires_at)
                     VALUES (${auth.key}, ${expiresAt})
                     ON CONFLICT (jti) DO NOTHING
                 `
-                await sql`DELETE FROM revoked_tokens WHERE expires_at < NOW()`
 
                 return res.json({ message: 'logged out' })
             }
@@ -484,17 +511,15 @@ function createApiHandler(options = {}) {
             }
 
             if (path === '/get_all' && method === 'GET') {
-                const userRows = await sql`
-                    SELECT id, username, email, profile_pic FROM users WHERE id = ${userId}
-                `
+                const [userRows, data] = await Promise.all([
+                    sql`SELECT id, username, email, profile_pic FROM users WHERE id = ${userId}`,
+                    getVisibleTasks(sql, userId)
+                ])
                 if (userRows.length === 0) {
                     return res.status(401).json({ error: 'Unauthorized' })
                 }
 
-                const [data, digest] = await Promise.all([
-                    getVisibleTasks(sql, userId),
-                    computeTreeDigest(sql, userId)
-                ])
+                const digest = computeDigestFromTasks(data)
                 return res.json({ message: 'success', data, digest, user: userRows[0] })
             }
 
@@ -507,20 +532,26 @@ function createApiHandler(options = {}) {
                 const nameCheck = validateTaskName(body.name)
                 if (nameCheck.error) return res.status(400).json({ error: nameCheck.error })
 
+                const assignedCheck = validateAssignedTo(body.assigned_to)
+                if (assignedCheck.error) return res.status(400).json({ error: assignedCheck.error })
+
                 let parentId = null
+                let prevDigest
                 if (body.parent_id !== undefined && body.parent_id !== null && body.parent_id !== '') {
                     parentId = parsePositiveInt(body.parent_id)
                     if (!parentId) return res.status(400).json({ error: 'Invalid parent_id' })
 
-                    const access = await canAccessTask(sql, parentId, userId)
+                    const [access, digestBefore] = await Promise.all([
+                        canAccessTask(sql, parentId, userId),
+                        computeTreeDigest(sql, userId)
+                    ])
                     if (!access.exists) return res.status(404).json({ error: 'Parent task not found' })
                     if (!access.allowed) return res.status(403).json({ error: 'Not authorized' })
+                    prevDigest = digestBefore
+                } else {
+                    prevDigest = await computeTreeDigest(sql, userId)
                 }
 
-                const assignedCheck = validateAssignedTo(body.assigned_to)
-                if (assignedCheck.error) return res.status(400).json({ error: assignedCheck.error })
-
-                const prevDigest = await computeTreeDigest(sql, userId)
                 const rows = await sql`
                     INSERT INTO tsk_list (name, parent_id, user_id, assigned_to)
                     VALUES (${nameCheck.value}, ${parentId}, ${userId}, ${assignedCheck.value})
@@ -542,12 +573,14 @@ function createApiHandler(options = {}) {
                 const id = parsePositiveInt(body.id)
                 if (!id) return res.status(400).json({ error: 'Invalid task id' })
 
-                const access = await canAccessTask(sql, id, userId)
+                const [access, prevDigest] = await Promise.all([
+                    canAccessTask(sql, id, userId),
+                    computeTreeDigest(sql, userId)
+                ])
                 if (!access.exists) return res.status(404).json({ error: 'Task not found' })
                 if (!access.allowed) return res.status(403).json({ error: 'Not authorized' })
 
                 const isDone = coerceFlag(body.is_done)
-                const prevDigest = await computeTreeDigest(sql, userId)
                 await sql`UPDATE tsk_list SET is_done = ${isDone} WHERE id = ${id}`
                 const digest = await computeTreeDigest(sql, userId)
 
@@ -575,11 +608,13 @@ function createApiHandler(options = {}) {
                 const detailCheck = validateTaskDetailField(body.field, body.value)
                 if (detailCheck.error) return res.status(400).json({ error: detailCheck.error })
 
-                const access = await canAccessTask(sql, id, userId)
+                const [access, prevDigest] = await Promise.all([
+                    canAccessTask(sql, id, userId),
+                    computeTreeDigest(sql, userId)
+                ])
                 if (!access.exists) return res.status(404).json({ error: 'Task not found' })
                 if (!access.allowed) return res.status(403).json({ error: 'Not authorized' })
 
-                const prevDigest = await computeTreeDigest(sql, userId)
                 await updateDetailColumn(id, body.field, detailCheck.value)
                 const digest = await computeTreeDigest(sql, userId)
 
@@ -590,11 +625,13 @@ function createApiHandler(options = {}) {
                 const id = parsePositiveInt(body.id)
                 if (!id) return res.status(400).json({ error: 'Invalid task id' })
 
-                const access = await canDeleteTask(sql, id, userId)
+                const [access, prevDigest] = await Promise.all([
+                    canDeleteTask(sql, id, userId),
+                    computeTreeDigest(sql, userId)
+                ])
                 if (!access.exists) return res.status(404).json({ error: 'Task not found' })
                 if (!access.allowed) return res.status(403).json({ error: 'Only owner can delete' })
 
-                const prevDigest = await computeTreeDigest(sql, userId)
                 await deleteTaskSubtree(sql, id)
                 const digest = await computeTreeDigest(sql, userId)
 
@@ -674,26 +711,21 @@ function createApiHandler(options = {}) {
                 const targetUsername = typeof body.username === 'string' ? body.username.trim() : ''
                 if (!targetUsername) return res.status(400).json({ error: 'Username is required' })
 
-                const task = await sql`SELECT user_id FROM tsk_list WHERE id = ${taskId}`
+                const [task, targetUser, prevDigest] = await Promise.all([
+                    sql`SELECT user_id FROM tsk_list WHERE id = ${taskId}`,
+                    sql`SELECT id, username, profile_pic FROM users WHERE username = ${targetUsername}`,
+                    computeTreeDigest(sql, userId)
+                ])
                 if (task.length === 0) return res.status(404).json({ error: 'Task not found' })
                 if (task[0].user_id !== userId) return res.status(403).json({ error: 'Not authorized to share' })
 
-                const targetUser = await sql`SELECT id FROM users WHERE username = ${targetUsername}`
                 if (targetUser.length === 0) return res.status(400).json({ error: 'User not found' })
-                const targetUid = targetUser[0].id
-                if (targetUid === userId) return res.status(400).json({ error: 'Cannot share with self' })
+                const contributor = targetUser[0]
+                if (contributor.id === userId) return res.status(400).json({ error: 'Cannot share with self' })
 
-                const existingShare = await sql`
-                    SELECT id FROM task_shares WHERE task_id = ${taskId} AND user_id = ${targetUid}
-                `
-                if (existingShare.length > 0) {
-                    return res.status(400).json({ error: 'Already shared with user' })
-                }
-
-                const prevDigest = await computeTreeDigest(sql, userId)
                 try {
                     await sql`
-                        INSERT INTO task_shares (task_id, user_id) VALUES (${taskId}, ${targetUid})
+                        INSERT INTO task_shares (task_id, user_id) VALUES (${taskId}, ${contributor.id})
                     `
                 } catch (err) {
                     if (err && err.code === '23505') {
@@ -703,7 +735,7 @@ function createApiHandler(options = {}) {
                 }
                 const digest = await computeTreeDigest(sql, userId)
 
-                return res.json({ message: 'success', prev_digest: prevDigest, digest })
+                return res.json({ message: 'success', prev_digest: prevDigest, digest, contributor })
             }
 
             if (path === '/get_contr' && method === 'GET') {
@@ -731,11 +763,13 @@ function createApiHandler(options = {}) {
                     return res.status(400).json({ error: 'Invalid task_id or user_id' })
                 }
 
-                const task = await sql`SELECT user_id FROM tsk_list WHERE id = ${taskId}`
+                const [task, prevDigest] = await Promise.all([
+                    sql`SELECT user_id FROM tsk_list WHERE id = ${taskId}`,
+                    computeTreeDigest(sql, userId)
+                ])
                 if (task.length === 0) return res.status(404).json({ error: 'Task not found' })
                 if (task[0].user_id !== userId) return res.status(403).json({ error: 'Not authorized' })
 
-                const prevDigest = await computeTreeDigest(sql, userId)
                 await sql`
                     DELETE FROM task_shares WHERE task_id = ${taskId} AND user_id = ${remUserId}
                 `

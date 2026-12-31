@@ -1,15 +1,15 @@
-import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
+import { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react'
 import axios from 'axios'
 import TaskTree from './components/TaskTree'
-import Auth from './components/Auth'
-import TaskContext from './context/TaskContext'
+import TaskContext, { createTaskUiStore } from './context/TaskContext'
 import { Analytics } from "@vercel/analytics/react"
-import { parseLocalDate } from './utils/dates'
-import { compressAvatarFile } from './utils/image'
-import { validateUsername, validatePassword } from './utils/validation'
+import { buildTree, collectSubtreeIds } from './utils/tree'
 import './App.css'
-import Landing from './Landing'
-import GuestPage from './GuestPage'
+
+const Landing = lazy(() => import('./Landing'))
+const Auth = lazy(() => import('./components/Auth'))
+const GuestPage = lazy(() => import('./GuestPage'))
+const SettingsModal = lazy(() => import('./components/SettingsModal'))
 
 const DEFAULT_PREFS = {
   sort: "newest",
@@ -54,71 +54,6 @@ function saveUserToStorage(u) {
   }
 }
 
-function buildTree(items, sort, moveDone, justDoneIds) {
-  const priorityOrder = { 'High': 0, 'Medium': 1, 'Low': 2 }
-  const rootItems = []
-  const lookup = {}
-  const entries = items.map(item => ({ ...item, children: [] }))
-
-  for (const item of entries) {
-    lookup[item.id] = item
-  }
-
-  for (const item of entries) {
-    if (item.parent_id && lookup[item.parent_id]) {
-      lookup[item.parent_id].children.push(item)
-    } else {
-      rootItems.push(item)
-    }
-  }
-
-  const sortFn = (a, b) => {
-    let pA = 0
-    let pB = 0
-
-    if (moveDone) {
-      if (a.is_done && !justDoneIds.includes(a.id)) pA = 1
-      if (b.is_done && !justDoneIds.includes(b.id)) pB = 1
-    }
-
-    if (pA !== pB) return pA - pB
-
-    const prioA = priorityOrder[a.priority] ?? 3
-    const prioB = priorityOrder[b.priority] ?? 3
-    if (prioA !== prioB) return prioA - prioB
-
-    if (sort === 'newest') {
-      return b.id - a.id
-    }
-
-    if (sort === 'due_closest') {
-      if (!a.end_date && !b.end_date) return 0
-      if (!a.end_date) return 1
-      if (!b.end_date) return -1
-      const dateA = parseLocalDate(a.end_date)
-      const dateB = parseLocalDate(b.end_date)
-      if (!dateA && !dateB) return 0
-      if (!dateA) return 1
-      if (!dateB) return -1
-      return dateA - dateB
-    }
-
-    return 0
-  }
-
-  const recursiveSort = (list) => {
-    list.sort(sortFn)
-    list.forEach(node => {
-      if (node.children.length > 0) {
-        recursiveSort(node.children)
-      }
-    })
-    return list
-  }
-
-  return recursiveSort(rootItems)
-}
-
 function App() {
   const [dataList, setDtac] = useState([])
   const [user, setUser] = useState(() => safeParseJson("tasky_user", null))
@@ -130,11 +65,7 @@ function App() {
     }
   })
 
-  const [selectedId, setSelectedId] = useState(null)
-  const [pendingParentId, setPendingParentId] = useState(null)
-  const [openDetailsIds, setOpenDetailsIds] = useState([])
   const [justDoneIds, setJustDoneIds] = useState([])
-  const [reorderedSiblingIds, setReorderedSiblingIds] = useState([])
 
   const [isCreatingRoot, setIsCreatingRoot] = useState(false)
   const [rootPrjName, setRootPrjName] = useState("")
@@ -157,6 +88,8 @@ function App() {
     return saved && typeof saved === 'object' ? { ...DEFAULT_PREFS, ...saved } : DEFAULT_PREFS
   })
 
+  const uiStore = useMemo(() => createTaskUiStore(), [])
+
   const digestRef = useRef(null)
   const inFlightMutationsRef = useRef(0)
   const lastPollRef = useRef(0)
@@ -172,14 +105,12 @@ function App() {
   const userRef = useRef(user)
   const tokenRef = useRef(token)
   const prefsRef = useRef(prefs)
-  const selectedIdRef = useRef(selectedId)
   const handleLogoutRef = useRef(() => {})
 
   useEffect(() => { dataListRef.current = dataList }, [dataList])
   useEffect(() => { userRef.current = user }, [user])
   useEffect(() => { tokenRef.current = token }, [token])
   useEffect(() => { prefsRef.current = prefs }, [prefs])
-  useEffect(() => { selectedIdRef.current = selectedId }, [selectedId])
 
   useEffect(() => {
     try {
@@ -270,9 +201,12 @@ function App() {
       setUser(null)
       setToken(null)
       setDtac([])
-      setSelectedId(null)
-      setPendingParentId(null)
-      setOpenDetailsIds([])
+      uiStore.setState(prev => ({
+        selectedId: null,
+        pendingParentId: null,
+        openDetailsIds: prev.openDetailsIds.length === 0 ? prev.openDetailsIds : [],
+        reorderedSiblingIds: prev.reorderedSiblingIds.length === 0 ? prev.reorderedSiblingIds : []
+      }))
       setJustDoneIds([])
       setIsCreatingRoot(false)
       setShowSettings(false)
@@ -282,7 +216,7 @@ function App() {
       setIsLoggingOut(false)
       logoutTimerRef.current = null
     }, 400)
-  }, [])
+  }, [uiStore])
 
   useEffect(() => {
     handleLogoutRef.current = handleLogout
@@ -353,18 +287,6 @@ function App() {
     let cancelled = false
     Promise.resolve().then(() => {
       if (cancelled || !tokenRef.current) return
-      if (!userRef.current) {
-        const reqToken = tokenRef.current
-        axios.get('/api/me')
-          .then(res => {
-            if (!cancelled && tokenRef.current === reqToken && res.data?.user) {
-              userRef.current = res.data.user
-              setUser(res.data.user)
-              saveUserToStorage(res.data.user)
-            }
-          })
-          .catch(() => {})
-      }
       load_data()
     })
     return () => {
@@ -465,49 +387,52 @@ function App() {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
         setIsCreatingRoot(false)
-        setPendingParentId(null)
+        uiStore.setState({ pendingParentId: null })
         return
       }
 
       if (e.key === 'Enter') {
         if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return
 
+        const { selectedId } = uiStore.getState()
         if (selectedId) {
-          setPendingParentId(selectedId)
+          uiStore.setState({ pendingParentId: selectedId })
           setIsCreatingRoot(false)
         } else {
           setIsCreatingRoot(true)
-          setPendingParentId(null)
+          uiStore.setState({ pendingParentId: null })
         }
       }
     }
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [selectedId])
+  }, [uiStore])
 
   const triggerReorder = useCallback((id) => {
     const current = dataListRef.current
     const task = current.find(t => t.id === id)
     const siblings = current.filter(t => t.parent_id === task?.parent_id && t.id !== id).map(t => t.id)
-    setReorderedSiblingIds(siblings)
+    uiStore.setState({ reorderedSiblingIds: siblings })
     if (reorderTimerRef.current) clearTimeout(reorderTimerRef.current)
-    reorderTimerRef.current = setTimeout(() => setReorderedSiblingIds([]), 400)
-  }, [])
+    reorderTimerRef.current = setTimeout(() => {
+      uiStore.setState(prev => (prev.reorderedSiblingIds.length === 0 ? prev : { reorderedSiblingIds: [] }))
+    }, 400)
+  }, [uiStore])
 
   const handleToggleDetails = useCallback((id) => {
-    setOpenDetailsIds(prev => {
-      if (prev.includes(id)) {
-        setJustDoneIds(jd => jd.filter(x => x !== id))
-        return prev.filter(pid => pid !== id)
-      }
-      const newIds = [...prev, id]
-      if (newIds.length > 2) {
-        newIds.shift()
-      }
-      return newIds
-    })
-  }, [])
+    const prev = uiStore.getState()
+    if (prev.openDetailsIds.includes(id)) {
+      setJustDoneIds(jd => (jd.includes(id) ? jd.filter(x => x !== id) : jd))
+      uiStore.setState({ openDetailsIds: prev.openDetailsIds.filter(pid => pid !== id) })
+      return
+    }
+    const newIds = [...prev.openDetailsIds, id]
+    if (newIds.length > 2) {
+      newIds.shift()
+    }
+    uiStore.setState({ openDetailsIds: newIds })
+  }, [uiStore])
 
   const add_task = useCallback((name, parent_id = null) => {
     const assigned_to = prefsRef.current.autoAssign && userRef.current?.username
@@ -543,12 +468,12 @@ function App() {
 
       if (prefsRef.current.autoNewTask) {
         if (parent_id) {
-          setPendingParentId(parent_id)
+          uiStore.setState({ pendingParentId: parent_id })
         } else {
           setIsCreatingRoot(true)
         }
       } else {
-        setPendingParentId(null)
+        uiStore.setState({ pendingParentId: null })
         setIsCreatingRoot(false)
       }
       return res
@@ -560,7 +485,7 @@ function App() {
     }).finally(() => {
       inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1)
     })
-  }, [applyMutationDigest, showActionError])
+  }, [applyMutationDigest, showActionError, uiStore])
 
   const toggl_stat = useCallback((id, status) => {
     const numericStatus = status ? 1 : 0
@@ -572,7 +497,7 @@ function App() {
     if (numericStatus) {
       setJustDoneIds(prev => (prev.includes(id) ? prev : [...prev, id]))
     } else {
-      setJustDoneIds(prev => prev.filter(x => x !== id))
+      setJustDoneIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : prev))
     }
 
     setDtac(prev => prev.map(t => t.id === id ? { ...t, is_done: numericStatus } : t))
@@ -589,7 +514,7 @@ function App() {
       if (prevStatus) {
         setJustDoneIds(prev => (prev.includes(id) ? prev : [...prev, id]))
       } else {
-        setJustDoneIds(prev => prev.filter(x => x !== id))
+        setJustDoneIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : prev))
       }
       if (err.response?.status !== 401) {
         showActionError(err.response?.data?.error || "Failed to update task status.")
@@ -655,7 +580,17 @@ function App() {
     return axios.post("/api/share_task", { task_id, username })
       .then(res => {
         applyMutationDigest(res.data)
-        load_data()
+        const contributor = res.data?.contributor
+        if (contributor && contributor.id !== undefined) {
+          setDtac(prev => prev.map(t => {
+            if (t.id !== task_id) return t
+            const existing = t.contributors || []
+            if (existing.some(c => c.id === contributor.id)) return t
+            return { ...t, contributors: [...existing, contributor] }
+          }))
+        } else {
+          load_data()
+        }
         return res
       })
       .finally(() => {
@@ -687,20 +622,13 @@ function App() {
 
   const del_it = useCallback((id) => {
     const current = dataListRef.current
-    const toDel = [id]
-    const findChildren = (pid) => {
-      current.filter(t => t.parent_id === pid).forEach(c => {
-        toDel.push(c.id)
-        findChildren(c.id)
-      })
-    }
-    findChildren(id)
+    const toDelSet = collectSubtreeIds(current, id)
 
-    const backup = current.filter(t => toDel.includes(t.id))
-    const wasSelected = selectedIdRef.current === id
+    const backup = current.filter(t => toDelSet.has(t.id))
+    const wasSelected = uiStore.getState().selectedId === id
 
-    setDtac(prev => prev.filter(t => !toDel.includes(t.id)))
-    if (wasSelected) setSelectedId(null)
+    setDtac(prev => prev.filter(t => !toDelSet.has(t.id)))
+    if (wasSelected) uiStore.setState({ selectedId: null })
 
     inFlightMutationsRef.current += 1
     return axios.post("/api/del_tsk", { id })
@@ -721,7 +649,7 @@ function App() {
       .finally(() => {
         inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1)
       })
-  }, [applyMutationDigest, showActionError])
+  }, [applyMutationDigest, showActionError, uiStore])
 
   const handleProfileUpdate = useCallback((updatedUser, newToken, usernameChanged) => {
     userRef.current = updatedUser
@@ -741,22 +669,24 @@ function App() {
     }
   }, [load_data, token])
 
+  const justDoneSet = useMemo(() => new Set(justDoneIds), [justDoneIds])
+
   const treeData = useMemo(
-    () => buildTree(dataList, prefs.sort, prefs.moveDone, justDoneIds),
-    [dataList, prefs.sort, prefs.moveDone, justDoneIds]
+    () => buildTree(dataList, prefs.sort, prefs.moveDone, justDoneSet),
+    [dataList, prefs.sort, prefs.moveDone, justDoneSet]
   )
   const myProjects = useMemo(() => user ? treeData.filter(t => t.user_id === user.id) : [], [treeData, user])
   const sharedProjects = useMemo(() => user ? treeData.filter(t => t.user_id !== user.id) : [], [treeData, user])
 
   const onSelect = useCallback((id) => {
-    setSelectedId(id)
-    if (id === null) setPendingParentId(null)
-  }, [])
-  const onSetPendingParent = useCallback((id) => setPendingParentId(id), [])
+    uiStore.setState(id === null ? { selectedId: null, pendingParentId: null } : { selectedId: id })
+  }, [uiStore])
+  const onSetPendingParent = useCallback((id) => {
+    uiStore.setState({ pendingParentId: id })
+  }, [uiStore])
 
   const ctxVal = useMemo(() => ({
-    selectedId,
-    pendingParentId,
+    uiStore,
     onSelect,
     onSetPendingParent,
     submitCtx: add_task,
@@ -764,16 +694,13 @@ function App() {
     onDel: del_it,
     onUpdate: update_details,
     onToggleExpanded: toggle_expanded,
-    openDetailsIds,
     onDetailsToggle: handleToggleDetails,
     onShare: share_task,
     onRemoveContributor: remove_contributor,
     prefs,
-    currentUser: user,
-    reorderedSiblingIds
+    currentUser: user
   }), [
-    selectedId,
-    pendingParentId,
+    uiStore,
     onSelect,
     onSetPendingParent,
     add_task,
@@ -781,13 +708,11 @@ function App() {
     del_it,
     update_details,
     toggle_expanded,
-    openDetailsIds,
     handleToggleDetails,
     share_task,
     remove_contributor,
     prefs,
-    user,
-    reorderedSiblingIds
+    user
   ])
 
   const handleRootSubmit = (e) => {
@@ -810,16 +735,30 @@ function App() {
       })
   }
 
-  if (showGuest) return <GuestPage onExit={() => setShowGuest(false)} />
-  if (!user && showLanding) return <Landing onGo={() => setShowLanding(false)} />
+  if (showGuest) {
+    return (
+      <Suspense fallback={null}>
+        <GuestPage onExit={() => setShowGuest(false)} />
+      </Suspense>
+    )
+  }
+  if (!user && showLanding) {
+    return (
+      <Suspense fallback={null}>
+        <Landing onGo={() => setShowLanding(false)} />
+      </Suspense>
+    )
+  }
   if (!user) {
     return (
-      <Auth
-        onLogin={handleLogin}
-        onGuest={() => setShowGuest(true)}
-        authError={authError}
-        onClearAuthError={() => setAuthError("")}
-      />
+      <Suspense fallback={null}>
+        <Auth
+          onLogin={handleLogin}
+          onGuest={() => setShowGuest(true)}
+          authError={authError}
+          onClearAuthError={() => setAuthError("")}
+        />
+      </Suspense>
     )
   }
 
@@ -832,8 +771,7 @@ function App() {
         if (laps < 300 && laps > 0 && isMobile) {
           setIsCreatingRoot(true)
         } else {
-          setSelectedId(null)
-          setPendingParentId(null)
+          uiStore.setState({ selectedId: null, pendingParentId: null })
           setIsCreatingRoot(false)
         }
 
@@ -842,7 +780,16 @@ function App() {
 
         <div className="app-header">
           <div className="user-info">
-            {user.profile_pic && <img src={user.profile_pic} className="user-avatar" alt={user.username} />}
+            {user.profile_pic && (
+              <img
+                src={user.profile_pic}
+                className="user-avatar"
+                alt={user.username}
+                width="40"
+                height="40"
+                decoding="async"
+              />
+            )}
             <span className="user-greeting">Hi, {user.username}</span>
           </div>
           <div className="header-actions">
@@ -947,13 +894,15 @@ function App() {
         </div>
 
         {showSettings && (
-          <SettingsModal
-            user={user}
-            onUpdate={handleProfileUpdate}
-            prefs={prefs}
-            onPrefUpdate={setPrefs}
-            onClose={() => setShowSettings(false)}
-          />
+          <Suspense fallback={null}>
+            <SettingsModal
+              user={user}
+              onUpdate={handleProfileUpdate}
+              prefs={prefs}
+              onPrefUpdate={setPrefs}
+              onClose={() => setShowSettings(false)}
+            />
+          </Suspense>
         )}
 
         {actionError && (
@@ -994,250 +943,6 @@ function App() {
         <Analytics />
       </div>
     </TaskContext.Provider>
-  )
-}
-
-function SettingsModal({ user, onUpdate, prefs, onPrefUpdate, onClose }) {
-  const [tab, setTab] = useState("profile")
-  const [editForm, setEditForm] = useState({
-    username: user.username,
-    profile_pic: user.profile_pic,
-    password: ""
-  })
-  const [msg, setMsg] = useState(null)
-  const [selectOpen, setSelectOpen] = useState(false)
-  const [holdDelayOpen, setHoldDelayOpen] = useState(false)
-  const [toggleAnim, setToggleAnim] = useState(null)
-  const [isClosing, setIsClosing] = useState(false)
-
-  const handleClose = () => {
-    setIsClosing(true)
-    setTimeout(() => onClose(), 300)
-  }
-
-  const handleFile = async (e) => {
-    const file = e.target.files?.[0]
-    e.target.value = ""
-    if (!file) return
-    setMsg(null)
-
-    try {
-      const compressed = await compressAvatarFile(file)
-      setEditForm(prev => ({ ...prev, profile_pic: compressed }))
-    } catch (fileErr) {
-      setMsg({ type: 'error', text: fileErr.message || "Invalid image file" })
-    }
-  }
-
-  const handleSave = () => {
-    const trimmedUsername = editForm.username.trim()
-    const usernameErr = validateUsername(trimmedUsername)
-    if (usernameErr) {
-      setMsg({ type: 'error', text: usernameErr })
-      return
-    }
-
-    if (editForm.password) {
-      const passwordErr = validatePassword(editForm.password)
-      if (passwordErr) {
-        setMsg({ type: 'error', text: passwordErr })
-        return
-      }
-    }
-
-    setMsg(null)
-    const payload = {
-      id: user.id,
-      username: trimmedUsername,
-      profile_pic: editForm.profile_pic
-    }
-    if (editForm.password) {
-      payload.password = editForm.password
-    }
-
-    const usernameChanged = trimmedUsername !== user.username
-
-    axios.post("/api/update_profile", payload)
-      .then(res => {
-        if (res.data.message === "success") {
-          const updatedUser = res.data.user || {
-            ...user,
-            username: trimmedUsername,
-            profile_pic: editForm.profile_pic
-          }
-          setMsg({ type: 'success', text: "Profile Updated!" })
-          setEditForm(prev => ({
-            ...prev,
-            username: updatedUser.username,
-            profile_pic: updatedUser.profile_pic,
-            password: ""
-          }))
-          onUpdate(updatedUser, res.data.token, usernameChanged)
-        } else {
-          setMsg({ type: 'error', text: res.data.error || "Error updating profile" })
-        }
-      })
-      .catch(err => {
-        if (err.response?.status === 413) {
-          setMsg({ type: 'error', text: "Image too large (Server limit)" })
-        } else {
-          setMsg({
-            type: 'error',
-            text: err.response?.data?.error || "Error updating (" + (err.response?.status || "Net") + ")"
-          })
-        }
-      })
-  }
-
-  return (
-    <div className={`modal-overlay ${isClosing ? "closing" : ""}`} onClick={handleClose}>
-      <div className={`settings-modal ${isClosing ? "closing" : ""}`} onClick={e => e.stopPropagation()}>
-
-        <div className="settings-header">
-          <h2 className="settings-title">Settings</h2>
-          <button onClick={handleClose} className="close-btn">✕</button>
-        </div>
-
-        <div className="tabs" data-active={tab}>
-          <div onClick={() => setTab("profile")} className={`tab ${tab === "profile" ? "active" : ""}`}>Profile</div>
-          <div onClick={() => setTab("prefs")} className={`tab ${tab === "prefs" ? "active" : ""}`}>Preferences</div>
-        </div>
-
-        <div className="tab-content">
-          {tab === "profile" && (
-            <div className="profile-tab">
-
-              <label className="hover-img">
-                {editForm.profile_pic ? (
-                  <img src={editForm.profile_pic} className="profile-avatar" alt={user.username} />
-                ) : (
-                  <div className="profile-avatar" />
-                )}
-                <div className="overlay">Change</div>
-                <input type="file" accept="image/*" style={{ display: "none" }} onChange={handleFile} />
-              </label>
-
-              <div className="profile-form">
-                <input
-                  value={editForm.username}
-                  onChange={e => setEditForm(prev => ({ ...prev, username: e.target.value }))}
-                  placeholder="Username"
-                  className="username-input"
-                />
-                <div className="user-email">{user.email}</div>
-
-                <input
-                  type="password"
-                  value={editForm.password}
-                  onChange={e => setEditForm(prev => ({ ...prev, password: e.target.value }))}
-                  placeholder="New Password"
-                  className="password-input"
-                />
-              </div>
-
-              <div className="save-section">
-                {msg && <div className={msg.type === 'error' ? "msg-error" : "msg-success"}>{msg.text}</div>}
-                <button onClick={handleSave} className="save-btn">Save Changes</button>
-              </div>
-
-              <div className="user-id-box">
-                User ID: {user.id}
-              </div>
-            </div>
-          )}
-
-          {tab === "prefs" && (
-            <div className="prefs-tab">
-
-              <div className="pref-item" onClick={() => { onPrefUpdate({ ...prefs, moveDone: !prefs.moveDone }); setToggleAnim('moveDone'); setTimeout(() => setToggleAnim(null), 300) }}>
-                <div className="pref-text">
-                  <span className="pref-label">Push Completed to Bottom</span>
-                  <span className="pref-desc">Move done tasks to end of list</span>
-                </div>
-                <div className={`toggle ${prefs.moveDone ? "active" : ""} ${toggleAnim === 'moveDone' ? "jiggle" : ""}`}>
-                  <div className="toggle-knob"></div>
-                </div>
-              </div>
-
-              <div className="pref-item" onClick={() => { onPrefUpdate({ ...prefs, autoNewTask: !prefs.autoNewTask }); setToggleAnim('autoNewTask'); setTimeout(() => setToggleAnim(null), 300) }}>
-                <div className="pref-text">
-                  <span className="pref-label">Auto New Task</span>
-                  <span className="pref-desc">Continue creating tasks after pressing Enter</span>
-                </div>
-                <div className={`toggle ${prefs.autoNewTask ? "active" : ""} ${toggleAnim === 'autoNewTask' ? "jiggle" : ""}`}>
-                  <div className="toggle-knob"></div>
-                </div>
-              </div>
-
-              <div className="pref-item" onClick={() => { onPrefUpdate({ ...prefs, autoAssign: !prefs.autoAssign }); setToggleAnim('autoAssign'); setTimeout(() => setToggleAnim(null), 300) }}>
-                <div className="pref-text">
-                  <span className="pref-label">Auto Assign</span>
-                  <span className="pref-desc">Automatically assign new tasks to yourself</span>
-                </div>
-                <div className={`toggle ${prefs.autoAssign ? "active" : ""} ${toggleAnim === 'autoAssign' ? "jiggle" : ""}`}>
-                  <div className="toggle-knob"></div>
-                </div>
-              </div>
-
-              <div className="pref-item" onClick={() => { onPrefUpdate({ ...prefs, enableJiggle: !prefs.enableJiggle }); setToggleAnim('enableJiggle'); setTimeout(() => setToggleAnim(null), 300) }}>
-                <div className="pref-text">
-                  <span className="pref-label">Impact Jiggle</span>
-                  <span className="pref-desc">Shake task slightly when closing subtasks or details</span>
-                </div>
-                <div className={`toggle ${prefs.enableJiggle ? "active" : ""} ${toggleAnim === 'enableJiggle' ? "jiggle" : ""}`}>
-                  <div className="toggle-knob"></div>
-                </div>
-              </div>
-
-              <div className="sort-section">
-                <span className="sort-label">Hold Delay</span>
-                <div className={`dropdown ${holdDelayOpen ? "open" : ""}`}>
-                  <div className="dropdown-trigger" onClick={() => setHoldDelayOpen(!holdDelayOpen)}>
-                    <span>{prefs.holdDelay / 1000}s</span>
-                    <svg className="dropdown-arrow" viewBox="0 0 24 24">
-                      <path d="M6 9l6 6 6-6" />
-                    </svg>
-                  </div>
-                  <div className="dropdown-menu">
-                    {[200, 500, 1000].map(val => (
-                      <div
-                        key={val}
-                        className={`dropdown-item ${prefs.holdDelay === val ? "active" : ""}`}
-                        onClick={() => { onPrefUpdate({ ...prefs, holdDelay: val }); setHoldDelayOpen(false) }}
-                      >{val / 1000}s</div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="sort-section">
-                <span className="sort-label">Sort Tasks By</span>
-                <div className={`dropdown ${selectOpen ? "open" : ""}`}>
-                  <div className="dropdown-trigger" onClick={() => setSelectOpen(!selectOpen)}>
-                    <span>{prefs.sort === "newest" ? "Created (Newest First)" : "Due Date (Closest First)"}</span>
-                    <svg className="dropdown-arrow" viewBox="0 0 24 24">
-                      <path d="M6 9l6 6 6-6" />
-                    </svg>
-                  </div>
-                  <div className="dropdown-menu">
-                    <div
-                      className={`dropdown-item ${prefs.sort === "newest" ? "active" : ""}`}
-                      onClick={() => { onPrefUpdate({ ...prefs, sort: "newest" }); setSelectOpen(false) }}
-                    >Created (Newest First)</div>
-                    <div
-                      className={`dropdown-item ${prefs.sort === "due_closest" ? "active" : ""}`}
-                      onClick={() => { onPrefUpdate({ ...prefs, sort: "due_closest" }); setSelectOpen(false) }}
-                    >Due Date (Closest First)</div>
-                  </div>
-                </div>
-              </div>
-
-            </div>
-          )}
-        </div>
-
-      </div>
-    </div>
   )
 }
 

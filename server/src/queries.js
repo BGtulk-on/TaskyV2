@@ -1,3 +1,5 @@
+const crypto = require('crypto')
+
 async function canAccessTask(sql, taskId, userId) {
     const rows = await sql`
         WITH RECURSIVE Ancestors AS (
@@ -74,36 +76,52 @@ async function getVisibleTasks(sql, userId) {
             SELECT t.*
             FROM tsk_list t
             JOIN VisibleTasks vt ON t.parent_id = vt.id
+        ),
+        TaskContributors AS (
+            SELECT
+                ts.task_id,
+                json_agg(
+                    json_build_object(
+                        'task_id', ts.task_id,
+                        'id', u.id,
+                        'username', u.username,
+                        'profile_pic', u.profile_pic
+                    )
+                    ORDER BY u.id
+                ) AS contributors
+            FROM task_shares ts
+            JOIN users u ON ts.user_id = u.id
+            WHERE ts.task_id IN (SELECT id FROM VisibleTasks)
+            GROUP BY ts.task_id
         )
-        SELECT vt.*, u.username AS owner_name
+        SELECT
+            vt.*,
+            u.username AS owner_name,
+            COALESCE(tc.contributors, '[]'::json) AS contributors
         FROM VisibleTasks vt
         LEFT JOIN users u ON u.id = vt.user_id
+        LEFT JOIN TaskContributors tc ON tc.task_id = vt.id
         ORDER BY vt.id
     `
 
-    const taskIds = rows.map(r => r.id)
-    const shares = taskIds.length > 0
-        ? await sql`
-            SELECT ts.task_id, u.id, u.username, u.profile_pic
-            FROM task_shares ts
-            JOIN users u ON ts.user_id = u.id
-            WHERE ts.task_id = ANY(${taskIds}::int[])
-            ORDER BY ts.task_id, u.id
-        `
-        : []
-
-    const sharesMap = new Map()
-    for (const share of shares) {
-        if (!sharesMap.has(share.task_id)) {
-            sharesMap.set(share.task_id, [])
-        }
-        sharesMap.get(share.task_id).push(share)
-    }
-
     return rows.map(row => ({
         ...row,
-        contributors: sharesMap.get(row.id) || []
+        contributors: Array.isArray(row.contributors) ? row.contributors : []
     }))
+}
+
+function computeDigestFromTasks(tasks) {
+    const list = Array.isArray(tasks) ? [...tasks] : []
+    list.sort((a, b) => Number(a.id) - Number(b.id))
+
+    const joined = list.map(t => {
+        const contributors = Array.isArray(t.contributors) ? [...t.contributors] : []
+        contributors.sort((a, b) => Number(a.id) - Number(b.id))
+        const contributorsStr = contributors.map(c => `${c.id}:${c.username}`).join(',')
+        return `${t.id}|${t.parent_id ?? ''}|${t.name ?? ''}|${t.is_done ?? 0}|${t.priority ?? ''}|${t.description ?? ''}|${t.start_date ?? ''}|${t.end_date ?? ''}|${t.assigned_to ?? ''}|${t.links ?? ''}|${t.notes ?? ''}|${contributorsStr}`
+    }).join('\n')
+
+    return crypto.createHash('md5').update(joined).digest('hex')
 }
 
 async function computeTreeDigest(sql, userId) {
@@ -170,17 +188,10 @@ async function deleteTaskSubtree(sql, taskId) {
             UNION
             SELECT t.id FROM tsk_list t
             JOIN SubTasks st ON t.parent_id = st.id
-        )
-        DELETE FROM task_shares
-        WHERE task_id IN (SELECT id FROM SubTasks)
-    `
-
-    await sql`
-        WITH RECURSIVE SubTasks AS (
-            SELECT id FROM tsk_list WHERE id = ${taskId}
-            UNION
-            SELECT t.id FROM tsk_list t
-            JOIN SubTasks st ON t.parent_id = st.id
+        ),
+        del_shares AS (
+            DELETE FROM task_shares
+            WHERE task_id IN (SELECT id FROM SubTasks)
         )
         DELETE FROM tsk_list
         WHERE id IN (SELECT id FROM SubTasks)
@@ -210,6 +221,7 @@ module.exports = {
     canAccessTask,
     canDeleteTask,
     getVisibleTasks,
+    computeDigestFromTasks,
     computeTreeDigest,
     deleteTaskSubtree,
     propagateUsernameRename

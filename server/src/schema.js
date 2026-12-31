@@ -1,4 +1,39 @@
+const CURRENT_SCHEMA_VERSION = 2
+
 async function initDb(sql) {
+    try {
+        const meta = await sql`
+            SELECT
+                version,
+                to_regclass('public.users') AS t_users,
+                to_regclass('public.tsk_list') AS t_tasks,
+                to_regclass('public.task_shares') AS t_shares,
+                to_regclass('public.revoked_tokens') AS t_revoked,
+                to_regclass('public.rate_limits') AS t_rates,
+                to_regclass('public.idx_tsk_list_user_parent') AS i_tasks_up,
+                to_regclass('public.idx_task_shares_user_task') AS i_shares_ut
+            FROM schema_meta
+            WHERE id = 1
+        `
+        if (
+            meta.length > 0 &&
+            Number(meta[0].version) >= CURRENT_SCHEMA_VERSION &&
+            meta[0].t_users &&
+            meta[0].t_tasks &&
+            meta[0].t_shares &&
+            meta[0].t_revoked &&
+            meta[0].t_rates &&
+            meta[0].i_tasks_up &&
+            meta[0].i_shares_ut
+        ) {
+            return
+        }
+    } catch (err) {
+        if (err?.code !== '42P01') {
+            throw err
+        }
+    }
+
     await sql`
         CREATE TABLE IF NOT EXISTS users (
             id SERIAL PRIMARY KEY,
@@ -36,20 +71,27 @@ async function initDb(sql) {
         )
     `
 
-    await sql`
-        CREATE TABLE IF NOT EXISTS revoked_tokens (
-            jti TEXT PRIMARY KEY,
-            expires_at TIMESTAMPTZ NOT NULL
-        )
-    `
-
-    await sql`
-        CREATE TABLE IF NOT EXISTS rate_limits (
-            key TEXT PRIMARY KEY,
-            count INTEGER NOT NULL,
-            reset_at TIMESTAMPTZ NOT NULL
-        )
-    `
+    await Promise.all([
+        sql`
+            CREATE TABLE IF NOT EXISTS revoked_tokens (
+                jti TEXT PRIMARY KEY,
+                expires_at TIMESTAMPTZ NOT NULL
+            )
+        `,
+        sql`
+            CREATE TABLE IF NOT EXISTS rate_limits (
+                key TEXT PRIMARY KEY,
+                count INTEGER NOT NULL,
+                reset_at TIMESTAMPTZ NOT NULL
+            )
+        `,
+        sql`
+            CREATE TABLE IF NOT EXISTS schema_meta (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                version INTEGER NOT NULL
+            )
+        `
+    ])
 
     // Clean orphaned or duplicate rows so legacy databases can accept constraints safely
     await sql`
@@ -177,12 +219,22 @@ async function initDb(sql) {
         END $$
     `
 
-    await sql`CREATE INDEX IF NOT EXISTS idx_tsk_list_user_id ON tsk_list(user_id)`
-    await sql`CREATE INDEX IF NOT EXISTS idx_tsk_list_parent_id ON tsk_list(parent_id)`
-    await sql`CREATE INDEX IF NOT EXISTS idx_task_shares_task_id ON task_shares(task_id)`
-    await sql`CREATE INDEX IF NOT EXISTS idx_task_shares_user_id ON task_shares(user_id)`
-    await sql`CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires_at ON revoked_tokens(expires_at)`
-    await sql`CREATE INDEX IF NOT EXISTS idx_rate_limits_reset_at ON rate_limits(reset_at)`
+    await Promise.all([
+        sql`CREATE INDEX IF NOT EXISTS idx_tsk_list_user_id ON tsk_list(user_id)`,
+        sql`CREATE INDEX IF NOT EXISTS idx_tsk_list_parent_id ON tsk_list(parent_id)`,
+        sql`CREATE INDEX IF NOT EXISTS idx_tsk_list_user_parent ON tsk_list(user_id, parent_id)`,
+        sql`CREATE INDEX IF NOT EXISTS idx_task_shares_task_id ON task_shares(task_id)`,
+        sql`CREATE INDEX IF NOT EXISTS idx_task_shares_user_id ON task_shares(user_id)`,
+        sql`CREATE INDEX IF NOT EXISTS idx_task_shares_user_task ON task_shares(user_id, task_id)`,
+        sql`CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires_at ON revoked_tokens(expires_at)`,
+        sql`CREATE INDEX IF NOT EXISTS idx_rate_limits_reset_at ON rate_limits(reset_at)`
+    ])
+
+    await sql`
+        INSERT INTO schema_meta (id, version)
+        VALUES (1, ${CURRENT_SCHEMA_VERSION})
+        ON CONFLICT (id) DO UPDATE SET version = EXCLUDED.version
+    `
 }
 
-module.exports = { initDb }
+module.exports = { initDb, CURRENT_SCHEMA_VERSION }

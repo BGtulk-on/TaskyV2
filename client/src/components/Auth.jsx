@@ -1,8 +1,11 @@
-import { useState } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import axios from 'axios'
-import { GoogleLogin } from '@react-oauth/google'
+import { GoogleOAuthProvider, GoogleLogin } from '@react-oauth/google'
 import { compressAvatarFile } from '../utils/image'
 import { validateUsername, validatePassword, validateEmail } from '../utils/validation'
+import './Auth.css'
+
+const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID
 
 function Auth({ onLogin, onGuest, authError = '', onClearAuthError }) {
     const [isLogin, setIsLogin] = useState(true)
@@ -17,6 +20,16 @@ function Auth({ onLogin, onGuest, authError = '', onClearAuthError }) {
     const [err, setErr] = useState("")
     const [loading, setLoading] = useState(false)
 
+    const toggleTimerRef = useRef(null)
+    const exitTimerRef = useRef(null)
+
+    useEffect(() => {
+        return () => {
+            if (toggleTimerRef.current) clearTimeout(toggleTimerRef.current)
+            if (exitTimerRef.current) clearTimeout(exitTimerRef.current)
+        }
+    }, [])
+
     const displayErr = err || authError
 
     const clearErrors = () => {
@@ -24,9 +37,20 @@ function Auth({ onLogin, onGuest, authError = '', onClearAuthError }) {
         if (authError && onClearAuthError) onClearAuthError()
     }
 
+    const scheduleLoginExit = (user, token) => {
+        setIsExiting(true)
+        if (exitTimerRef.current) clearTimeout(exitTimerRef.current)
+        exitTimerRef.current = setTimeout(() => {
+            exitTimerRef.current = null
+            onLogin(user, token)
+        }, 450)
+    }
+
     const toggleMode = () => {
         setIsAnimating(true)
-        setTimeout(() => {
+        if (toggleTimerRef.current) clearTimeout(toggleTimerRef.current)
+        toggleTimerRef.current = setTimeout(() => {
+            toggleTimerRef.current = null
             setIsLogin(prev => !prev)
             clearErrors()
             setIsAnimating(false)
@@ -74,10 +98,7 @@ function Auth({ onLogin, onGuest, authError = '', onClearAuthError }) {
             const res = await axios.post(url, payload)
 
             if (res.data.message === 'success') {
-                setIsExiting(true)
-                setTimeout(() => {
-                    onLogin(res.data.user, res.data.token)
-                }, 450)
+                scheduleLoginExit(res.data.user, res.data.token)
             }
         } catch (submitErr) {
             setErr(submitErr.response?.data?.error || "Error")
@@ -93,10 +114,7 @@ function Auth({ onLogin, onGuest, authError = '', onClearAuthError }) {
                 token: credentialResponse.credential
             })
             if (res.data.message === 'success') {
-                setIsExiting(true)
-                setTimeout(() => {
-                    onLogin(res.data.user, res.data.token)
-                }, 450)
+                scheduleLoginExit(res.data.user, res.data.token)
             }
         } catch {
             setErr("Google Login Failed")
@@ -118,26 +136,18 @@ function Auth({ onLogin, onGuest, authError = '', onClearAuthError }) {
     }
 
     return (
-        <div style={{
-            position: "fixed", top: 0, left: 0, right: 0, bottom: 0,
-            display: "flex", justifyContent: "center", alignItems: "center",
-            background: "#050505", zIndex: 999
-        }}>
-            <form onSubmit={submit} style={{
-                display: "flex", flexDirection: "column", gap: "16px",
-                width: "300px", padding: "32px",
-                border: "1px solid #333", borderRadius: "16px",
-                background: "#0a0a0a",
-                boxShadow: "0 20px 50px rgba(0,0,0,0.5)",
-                animation: isExiting ? "authPopOut 0.45s ease forwards" : (isAnimating ? "none" : "authPopIn 0.5s ease-out"),
-                transform: isAnimating ? "scale(0.95) translateY(10px)" : undefined,
-                opacity: isAnimating ? 0.5 : undefined,
-                transition: isAnimating ? "all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1)" : undefined
-            }}>
-                <h2 style={{
-                    textAlign: "center", color: "wheat", margin: 0, marginBottom: "10px",
-                    transition: "all 0.3s"
-                }}>{isLogin ? "Login" : "Sign Up"}</h2>
+        <div className="auth-overlay">
+            <form
+                onSubmit={submit}
+                className="auth-form"
+                style={{
+                    animation: isExiting ? "authPopOut 0.45s ease forwards" : (isAnimating ? "none" : "authPopIn 0.5s ease-out"),
+                    transform: isAnimating ? "scale(0.95) translateY(10px)" : undefined,
+                    opacity: isAnimating ? 0.5 : undefined,
+                    transition: isAnimating ? "transform 0.3s cubic-bezier(0.25, 0.8, 0.25, 1), opacity 0.3s cubic-bezier(0.25, 0.8, 0.25, 1)" : undefined
+                }}
+            >
+                <h2 className="auth-title">{isLogin ? "Login" : "Sign Up"}</h2>
 
                 <Input
                     placeholder="Username"
@@ -146,10 +156,7 @@ function Auth({ onLogin, onGuest, authError = '', onClearAuthError }) {
                 />
 
                 {!isLogin && (
-                    <div style={{
-                        display: "flex", flexDirection: "column", gap: "16px",
-                        animation: "fadeIn 0.4s ease-out"
-                    }}>
+                    <div className="auth-signup-fields">
                         <Input
                             placeholder="Email"
                             value={form.email}
@@ -157,18 +164,7 @@ function Auth({ onLogin, onGuest, authError = '', onClearAuthError }) {
                             onChange={e => { setForm(prev => ({ ...prev, email: e.target.value })); clearErrors() }}
                         />
                         <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                            <label htmlFor="file-upload" className="hover-btn" style={{
-                                flex: 1,
-                                cursor: "pointer",
-                                padding: "12px",
-                                border: "1px dashed #333",
-                                borderRadius: "8px",
-                                background: "#111",
-                                color: "#666",
-                                fontSize: "12px",
-                                textAlign: "center",
-                                transition: "all 0.2s"
-                            }}>
+                            <label htmlFor="file-upload" className="hover-btn auth-upload-label">
                                 {form.profile_pic ? "Change Picture" : "Upload Profile Pic (< 4MB)"}
                             </label>
                             <input
@@ -245,13 +241,7 @@ function Auth({ onLogin, onGuest, authError = '', onClearAuthError }) {
                     </div>
                 )}
 
-                <button className="submit-btn" disabled={loading} style={{
-                    padding: "12px", borderRadius: "8px", border: "none",
-                    background: loading ? "#8a4035" : "#f16a50", color: "#fff", fontWeight: "bold",
-                    marginTop: "8px", cursor: loading ? "not-allowed" : "pointer",
-                    transition: "transform 0.1s, filter 0.2s, background 0.2s",
-                    opacity: loading ? 0.7 : 1
-                }}>
+                <button className="submit-btn" disabled={loading}>
                     {loading ? "..." : (isLogin ? "Enter" : "Create Account")}
                 </button>
 
@@ -262,20 +252,24 @@ function Auth({ onLogin, onGuest, authError = '', onClearAuthError }) {
 
                 <div style={{ borderTop: "1px solid #333", margin: "16px 0 8px 0" }}></div>
 
-                <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '10px' }}>
-                    <div style={{ width: '100%', display: 'flex', justifyContent: 'center' }}>
-                        <GoogleLogin
-                            onSuccess={handleGoogleSuccess}
-                            onError={() => {
-                                clearErrors()
-                                setErr("Google Login Failed")
-                            }}
-                            theme="filled_black"
-                            shape="pill"
-                            width="250"
-                        />
+                {GOOGLE_CLIENT_ID && (
+                    <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '10px' }}>
+                        <div style={{ width: '100%', display: 'flex', justifyContent: 'center' }}>
+                            <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
+                                <GoogleLogin
+                                    onSuccess={handleGoogleSuccess}
+                                    onError={() => {
+                                        clearErrors()
+                                        setErr("Google Login Failed")
+                                    }}
+                                    theme="filled_black"
+                                    shape="pill"
+                                    width="250"
+                                />
+                            </GoogleOAuthProvider>
+                        </div>
                     </div>
-                </div>
+                )}
 
                 <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '10px' }}>
                     <button type="button" onClick={handleGithubLogin} style={{
@@ -293,51 +287,10 @@ function Auth({ onLogin, onGuest, authError = '', onClearAuthError }) {
 
                 <div style={{ borderTop: "1px solid #333", margin: "16px 0 8px 0" }}></div>
 
-                <button type="button" onClick={onGuest} style={{
-                    width: "100%", padding: "10px", borderRadius: "8px", border: "1px dashed #666",
-                    background: "transparent", color: "#888", fontSize: "12px", cursor: "pointer",
-                    transition: "all 0.2s"
-                }}
-                    className="hover-btn">
+                <button type="button" onClick={onGuest} className="hover-btn auth-guest-btn">
                     Guest Mode (No Sign In)
                 </button>
             </form>
-
-            <style>{`
-                @keyframes fadeIn { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: translateY(0); } }
-                @keyframes popIn { from { transform: scale(0); } to { transform: scale(1); } }
-                @keyframes shake { 0% { transform: translateX(0); } 25% { transform: translateX(-5px); } 75% { transform: translateX(5px); } 100% { transform: translateX(0); } }
-                @keyframes authPopIn { 
-                    0% { transform: scale(0.9); opacity: 0; } 
-                    60% { transform: scale(1.02); } 
-                    80% { transform: scale(0.99); } 
-                    100% { transform: scale(1); opacity: 1; } 
-                }
-                @keyframes authPopOut { 
-                    0% { transform: scale(1); opacity: 1; } 
-                    20% { transform: scale(1.02); } 
-                    100% { transform: scale(0.9); opacity: 0; } 
-                }
-                .submit-btn:hover { filter: brightness(1.1); }
-                .submit-btn:active { transform: scale(0.98); }
-                .hover-btn:hover { background: #1a1a1a !important; border-color: #555 !important; color: #888 !important; }
-
-                @media (max-width: 480px) {
-                    form {
-                        width: 90% !important;
-                        padding: 20px !important; 
-                    }
-                }
-                
-                @media (max-height: 800px) {
-                    form {
-                        padding: 16px !important;
-                        gap: 8px !important;
-                        max-height: 90vh;
-                        overflow-y: auto;
-                    }
-                }
-            `}</style>
         </div>
     )
 }
@@ -350,17 +303,7 @@ function Input({ ...props }) {
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
             required
-            style={{
-                padding: "12px",
-                background: "#111",
-                border: focused ? "1px solid #f16a50" : "1px solid #333",
-                borderRadius: "8px",
-                color: "wheat",
-                outline: "none",
-                transition: "all 0.3s ease",
-                width: "100%",
-                boxSizing: "border-box"
-            }}
+            className={`auth-input ${focused ? "focused" : ""}`}
         />
     )
 }

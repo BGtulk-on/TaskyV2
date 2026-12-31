@@ -21,7 +21,12 @@ function createSqlClient(databaseUrl) {
         return sql
     }
 
-    const pool = new Pool({ connectionString: databaseUrl })
+    const pool = new Pool({
+        connectionString: databaseUrl,
+        max: 10,
+        idleTimeoutMillis: 30000,
+        connectionTimeoutMillis: 5000
+    })
 
     async function sql(strings, ...values) {
         if (!Array.isArray(strings) || strings.length === 0) {
