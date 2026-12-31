@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import TaskTree from './components/TaskTree'
-import TaskContext from './context/TaskContext'
-import { parseLocalDate, formatIsoLocal } from './utils/dates'
+import TaskContext, { createTaskUiStore } from './context/TaskContext'
+import { formatIsoLocal } from './utils/dates'
+import { buildTree, collectSubtreeIds } from './utils/tree'
 import './App.css'
 
 const GUEST_USER = { id: 0, username: "Guest", profile_pic: null }
@@ -42,77 +43,8 @@ function getInitialDemoTasks() {
     ]
 }
 
-function buildTree(items, sort, moveDone, justDoneIds) {
-    const priorityOrder = { 'High': 0, 'Medium': 1, 'Low': 2 }
-    const lookup = {}
-    const entries = items.map(item => ({ ...item, children: [] }))
-    const rootItems = []
-
-    for (const item of entries) {
-        lookup[item.id] = item
-    }
-
-    for (const item of entries) {
-        if (item.parent_id && lookup[item.parent_id]) {
-            lookup[item.parent_id].children.push(item)
-        } else {
-            rootItems.push(item)
-        }
-    }
-
-    const sortFn = (a, b) => {
-        let pA = 0
-        let pB = 0
-
-        if (moveDone) {
-            if (a.is_done && !justDoneIds.includes(a.id)) pA = 1
-            if (b.is_done && !justDoneIds.includes(b.id)) pB = 1
-        }
-
-        if (pA !== pB) return pA - pB
-
-        const prioA = priorityOrder[a.priority] ?? 3
-        const prioB = priorityOrder[b.priority] ?? 3
-        if (prioA !== prioB) return prioA - prioB
-
-        if (sort === 'newest') {
-            return b.id - a.id
-        }
-
-        if (sort === 'due_closest') {
-            if (!a.end_date && !b.end_date) return 0
-            if (!a.end_date) return 1
-            if (!b.end_date) return -1
-            const dateA = parseLocalDate(a.end_date)
-            const dateB = parseLocalDate(b.end_date)
-            if (!dateA && !dateB) return 0
-            if (!dateA) return 1
-            if (!dateB) return -1
-            return dateA - dateB
-        }
-
-        return 0
-    }
-
-    const recursiveSort = (list) => {
-        list.sort(sortFn)
-        list.forEach(node => {
-            if (node.children.length > 0) {
-                recursiveSort(node.children)
-            }
-        })
-        return list
-    }
-
-    return recursiveSort(rootItems)
-}
-
 function GuestPage({ onExit }) {
     const [dataList, setDtac] = useState(getInitialDemoTasks)
-    const [selectedId, setSelectedId] = useState(null)
-    const [pendingParentId, setPendingParentId] = useState(null)
-    const [openDetailsIds, setOpenDetailsIds] = useState([])
-    const [reorderedSiblingIds, setReorderedSiblingIds] = useState([])
     const [justDoneIds, setJustDoneIds] = useState([])
     const [isCreatingRoot, setIsCreatingRoot] = useState(false)
     const [rootInput, setRootInput] = useState("")
@@ -121,8 +53,9 @@ function GuestPage({ onExit }) {
         typeof window !== 'undefined' ? window.matchMedia('(max-width: 768px)').matches : false
     )
 
+    const uiStore = useMemo(() => createTaskUiStore(), [])
+
     const dataListRef = useRef(dataList)
-    const selectedIdRef = useRef(selectedId)
     const lastTap = useRef(0)
     const reorderTimerRef = useRef(null)
     const isCreatingSubmittingRef = useRef(false)
@@ -130,10 +63,6 @@ function GuestPage({ onExit }) {
     useEffect(() => {
         dataListRef.current = dataList
     }, [dataList])
-
-    useEffect(() => {
-        selectedIdRef.current = selectedId
-    }, [selectedId])
 
     useEffect(() => {
         const mq = window.matchMedia('(max-width: 768px)')
@@ -170,26 +99,28 @@ function GuestPage({ onExit }) {
 
         if (GUEST_PREFS.autoNewTask) {
             if (parent_id) {
-                setPendingParentId(parent_id)
+                uiStore.setState({ pendingParentId: parent_id })
             } else {
                 setIsCreatingRoot(true)
             }
         } else {
-            setPendingParentId(null)
+            uiStore.setState({ pendingParentId: null })
             setIsCreatingRoot(false)
         }
 
         return Promise.resolve({ data: { message: 'success', id: newId, data: newT } })
-    }, [])
+    }, [uiStore])
 
     const triggerReorder = useCallback((id) => {
         const current = dataListRef.current
         const task = current.find(t => t.id === id)
         const siblings = current.filter(t => t.parent_id === task?.parent_id && t.id !== id).map(t => t.id)
-        setReorderedSiblingIds(siblings)
+        uiStore.setState({ reorderedSiblingIds: siblings })
         if (reorderTimerRef.current) clearTimeout(reorderTimerRef.current)
-        reorderTimerRef.current = setTimeout(() => setReorderedSiblingIds([]), 400)
-    }, [])
+        reorderTimerRef.current = setTimeout(() => {
+            uiStore.setState(prev => (prev.reorderedSiblingIds.length === 0 ? prev : { reorderedSiblingIds: [] }))
+        }, 400)
+    }, [uiStore])
 
     const toggl_stat = useCallback((id, status) => {
         const numericStatus = status ? 1 : 0
@@ -198,7 +129,7 @@ function GuestPage({ onExit }) {
         if (numericStatus) {
             setJustDoneIds(prev => (prev.includes(id) ? prev : [...prev, id]))
         } else {
-            setJustDoneIds(prev => prev.filter(x => x !== id))
+            setJustDoneIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : prev))
         }
 
         setDtac(prev => prev.map(t => t.id === id ? { ...t, is_done: numericStatus } : t))
@@ -219,21 +150,20 @@ function GuestPage({ onExit }) {
 
     const del_it = useCallback((id) => {
         const current = dataListRef.current
-        const toDel = [id]
-        const findChildren = (pid) => {
-            current.filter(t => t.parent_id === pid).forEach(c => {
-                toDel.push(c.id)
-                findChildren(c.id)
-            })
+        const toDelSet = collectSubtreeIds(current, id)
+        setDtac(prev => prev.filter(t => !toDelSet.has(t.id)))
+        if (uiStore.getState().selectedId === id) {
+            uiStore.setState({ selectedId: null })
         }
-        findChildren(id)
-        setDtac(prev => prev.filter(t => !toDel.includes(t.id)))
-        if (selectedIdRef.current === id) setSelectedId(null)
-    }, [])
+    }, [uiStore])
 
     const handleToggleDetails = useCallback((id) => {
-        setOpenDetailsIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id])
-    }, [])
+        uiStore.setState(prev => ({
+            openDetailsIds: prev.openDetailsIds.includes(id)
+                ? prev.openDetailsIds.filter(x => x !== id)
+                : [...prev.openDetailsIds, id]
+        }))
+    }, [uiStore])
 
     const share_task = useCallback(async () => {
         alert("Sharing not available in Guest Mode")
@@ -241,47 +171,48 @@ function GuestPage({ onExit }) {
     }, [])
 
     const onSelect = useCallback((id) => {
-        setSelectedId(id)
-        if (id === null) setPendingParentId(null)
-    }, [])
+        uiStore.setState(id === null ? { selectedId: null, pendingParentId: null } : { selectedId: id })
+    }, [uiStore])
 
     const onSetPendingParent = useCallback((id) => {
-        setPendingParentId(id)
-    }, [])
+        uiStore.setState({ pendingParentId: id })
+    }, [uiStore])
 
     useEffect(() => {
         const handleKeyDown = (e) => {
             if (e.key === 'Escape') {
                 setIsCreatingRoot(false)
-                setPendingParentId(null)
+                uiStore.setState({ pendingParentId: null })
                 return
             }
 
             if (e.key === 'Enter') {
                 if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return
 
+                const { selectedId } = uiStore.getState()
                 if (selectedId) {
-                    setPendingParentId(selectedId)
+                    uiStore.setState({ pendingParentId: selectedId })
                     setIsCreatingRoot(false)
                 } else {
                     setIsCreatingRoot(true)
-                    setPendingParentId(null)
+                    uiStore.setState({ pendingParentId: null })
                 }
             }
         }
 
         window.addEventListener('keydown', handleKeyDown)
         return () => window.removeEventListener('keydown', handleKeyDown)
-    }, [selectedId])
+    }, [uiStore])
+
+    const justDoneSet = useMemo(() => new Set(justDoneIds), [justDoneIds])
 
     const treeData = useMemo(
-        () => buildTree(dataList, GUEST_PREFS.sort, GUEST_PREFS.moveDone, justDoneIds),
-        [dataList, justDoneIds]
+        () => buildTree(dataList, GUEST_PREFS.sort, GUEST_PREFS.moveDone, justDoneSet),
+        [dataList, justDoneSet]
     )
 
     const ctxVal = useMemo(() => ({
-        selectedId,
-        pendingParentId,
+        uiStore,
         onSelect,
         onSetPendingParent,
         submitCtx: add_task,
@@ -289,16 +220,13 @@ function GuestPage({ onExit }) {
         onDel: del_it,
         onUpdate: update_details,
         onToggleExpanded: toggle_expanded,
-        openDetailsIds,
         onDetailsToggle: handleToggleDetails,
         onShare: share_task,
         onRemoveContributor: undefined,
         prefs: GUEST_PREFS,
-        currentUser: GUEST_USER,
-        reorderedSiblingIds
+        currentUser: GUEST_USER
     }), [
-        selectedId,
-        pendingParentId,
+        uiStore,
         onSelect,
         onSetPendingParent,
         add_task,
@@ -306,10 +234,8 @@ function GuestPage({ onExit }) {
         del_it,
         update_details,
         toggle_expanded,
-        openDetailsIds,
         handleToggleDetails,
-        share_task,
-        reorderedSiblingIds
+        share_task
     ])
 
     const handleRootSubmit = (e) => {
@@ -341,8 +267,7 @@ function GuestPage({ onExit }) {
                 if (laps < 300 && laps > 0 && isMobile) {
                     setIsCreatingRoot(true)
                 } else {
-                    setSelectedId(null)
-                    setPendingParentId(null)
+                    uiStore.setState({ selectedId: null, pendingParentId: null })
                     setIsCreatingRoot(false)
                 }
 
