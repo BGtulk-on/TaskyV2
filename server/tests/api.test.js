@@ -205,6 +205,7 @@ describe('TaskyV2 Backend API integration tests', () => {
 
     it('initializes schema idempotently, cleans orphan/duplicate shares, and cascades deletes', async () => {
         // Legacy-style tables missing FKs & unique constraint
+        await sql`DROP TABLE IF EXISTS task_comments`
         await sql`DROP TABLE IF EXISTS task_shares`
         await sql`DROP TABLE IF EXISTS tsk_list`
         await sql`DROP TABLE IF EXISTS users`
@@ -503,6 +504,58 @@ describe('TaskyV2 Backend API integration tests', () => {
         assert.notEqual(aliceDelSub.body.prev_digest, aliceDelSub.body.digest)
     })
 
+    it('keeps task comments chronological and restricts changes to authors with task access', async () => {
+        const alice = await registerUser('alice', 'alice@test.com')
+        const bob = await registerUser('bob', 'bob@test.com')
+        const [root] = await sql`INSERT INTO tsk_list (name, user_id) VALUES ('Root', ${alice.user.id}) RETURNING id`
+        const [task] = await sql`
+            INSERT INTO tsk_list (name, parent_id, user_id) VALUES ('Subtask', ${root.id}, ${alice.user.id}) RETURNING id
+        `
+        const post = (user, path, body) => invokeHandler(handler, {
+            method: 'POST', url: '/api/' + path, headers: authHeaders(user.token), body: { task_id: task.id, ...body }
+        })
+        const read = (user, suffix = '') => invokeHandler(handler, {
+            url: `/api/comments?task_id=${task.id}${suffix}`, headers: authHeaders(user.token)
+        })
+
+        assert.deepEqual((await read(alice)).body, { data: [], authors: {}, has_more: false })
+        assert.equal((await read(bob)).status, 403)
+        assert.equal((await post(bob, 'comments', { body: 'Hello' })).status, 403)
+        for (const body of ['   ', null, 'x'.repeat(4001)]) {
+            assert.equal((await post(alice, 'comments', { body })).status, 400)
+        }
+        await sql`INSERT INTO task_shares (task_id, user_id) VALUES (${root.id}, ${bob.user.id})`
+        const first = await post(bob, 'comments', { body: ' Hello ', user_id: alice.user.id })
+        assert.equal(first.status, 200)
+        const { id } = first.body.data
+        assert.equal(first.body.data.user_id, bob.user.id)
+        assert.equal(first.body.data.body, 'Hello')
+        assert.equal((await post(alice, 'edit_comment', { id, body: 'Changed' })).status, 404)
+        assert.equal((await post(alice, 'delete_comment', { id })).status, 404)
+        assert.equal((await post(bob, 'delete_comment', { id, task_id: root.id })).status, 404)
+        const edit = await post(bob, 'edit_comment', { id, body: '**Ready**' })
+        assert.ok(edit.body.data.edited_at)
+        const reply = await post(alice, 'comments', { body: 'Thanks' })
+        const thread = (await read(bob)).body
+        assert.deepEqual(thread.data.map(c => c.body), ['**Ready**', 'Thanks'])
+        assert.deepEqual(thread.authors[bob.user.id], { username: 'bob', profile_pic: null })
+        assert.equal((await post(alice, 'delete_comment', { id: reply.body.data.id })).status, 200)
+
+        await sql`INSERT INTO task_comments (task_id, user_id, body)
+                  SELECT ${task.id}, ${alice.user.id}, n::text FROM generate_series(1,20) n`
+        const latest = (await read(bob)).body
+        assert.equal(latest.has_more, true)
+        assert.equal(latest.data.length, 20)
+        const earlier = (await read(bob, '&before=' + latest.data[0].id)).body
+        assert.equal(earlier.has_more, false)
+        assert.deepEqual(earlier.data.map(c => c.id), [id])
+        await sql`DELETE FROM task_shares WHERE task_id = ${root.id}`
+        assert.equal((await read(bob)).status, 403)
+        assert.equal((await post(bob, 'delete_comment', { id })).status, 403)
+        await deleteTaskSubtree(sql, root.id)
+        assert.deepEqual(await sql`SELECT id FROM task_comments`, [])
+    })
+
     it('propagates username rename to exact assigned_to tokens without corrupting substrings', async () => {
         const al = await registerUser('al', 'al@test.com')
         await registerUser('alice', 'alice@test.com')
@@ -771,10 +824,10 @@ describe('TaskyV2 Backend API integration tests', () => {
         assert.equal(otherIp.status, 401)
     })
 
-    it('uses 1-round-trip initDb fast path, records schema_meta v2, and creates composite indexes', async () => {
+    it('uses 1-round-trip initDb fast path, records schema_meta v3, and creates composite indexes', async () => {
         const metaRows = await sql`SELECT id, version FROM schema_meta WHERE id = 1`
         assert.deepEqual(metaRows, [{ id: 1, version: CURRENT_SCHEMA_VERSION }])
-        assert.equal(CURRENT_SCHEMA_VERSION, 2)
+        assert.equal(CURRENT_SCHEMA_VERSION, 3)
 
         const indexRows = await sql`
             SELECT indexname

@@ -8,6 +8,16 @@ const MS_PER_DAY = 86400000
 const EMPTY_CONTRIBUTORS = []
 const NOOP_SUBSCRIBE = () => () => {}
 
+const getTreeNodeClass = (depth, isRoot) => (
+    isRoot
+        ? "tree-node"
+        : depth > 6
+            ? "tree-node tree-node--nested tree-node--deep"
+            : depth === 6
+                ? "tree-node tree-node--nested tree-node--deep-mobile"
+                : "tree-node tree-node--nested"
+)
+
 const parseLocalDate = (str) => {
     if (!str || typeof str !== 'string') return null
     const parts = str.split('-')
@@ -115,6 +125,7 @@ const TaskTree = memo(function TaskTree({
         onDetailsToggle,
         onShare,
         onRemoveContributor,
+        commentApi,
         prefs,
         currentUser
     } = ctx
@@ -471,20 +482,21 @@ const TaskTree = memo(function TaskTree({
             })
     }
 
-    const save_edit = useCallback(() => {
-        if (editField && editVal !== node[editField]) {
-            onUpdate(node.id, editField, editVal)
+    const save_edit = useCallback((overrideVal) => {
+        const nextVal = typeof overrideVal === 'string' ? overrideVal : editVal
+        if (editField && nextVal !== node[editField]) {
+            onUpdate(node.id, editField, nextVal)
         }
         setEditField(null)
     }, [editField, editVal, node, onUpdate])
 
-    const treeNodeClass = isRoot
-        ? "tree-node"
-        : depth > 6
-            ? "tree-node tree-node--nested tree-node--deep"
-            : depth === 6
-                ? "tree-node tree-node--nested tree-node--deep-mobile"
-                : "tree-node tree-node--nested"
+    const cancel_edit = useCallback(() => {
+        setEditField(null)
+    }, [])
+
+    const treeNodeClass = getTreeNodeClass(depth, isRoot)
+    const subtaskNodeClass = getTreeNodeClass(depth + 1, false)
+    const hasExpandedChildren = Boolean(node.children && node.children.length > 0 && open)
 
     const taskDaysLeft = useMemo(
         () => (!node.is_done && node.end_date) ? getDaysLeft(node.end_date) : null,
@@ -503,11 +515,10 @@ const TaskTree = memo(function TaskTree({
 
             {!isRoot && (
                 <>
-                    <div className="tree-connector" />
-
                     {!isLast && (
-                        <div className="tree-line" />
+                        <div className="tree-line" aria-hidden="true" />
                     )}
+                    <div className="tree-connector" aria-hidden="true" />
                 </>
             )}
 
@@ -756,11 +767,14 @@ const TaskTree = memo(function TaskTree({
                                     holdDelay={prefs.holdDelay}
                                     onShare={onShare}
                                     onRemoveContributor={onRemoveContributor}
+                                    currentUser={currentUser}
+                                    commentApi={commentApi}
                                     editField={editField}
                                     editVal={editVal}
                                     setEditVal={setEditVal}
                                     startEdit={start_edit}
                                     saveEdit={save_edit}
+                                    cancelEdit={cancel_edit}
                                 />
                             </Suspense>
                         )}
@@ -769,10 +783,13 @@ const TaskTree = memo(function TaskTree({
             </div>
 
             {showInput && (
-                <div style={{ marginLeft: "20px", padding: "10px", position: "relative", maxWidth: "100%", minWidth: 0 }}>
-                    <div style={{ position: "absolute", left: "-18px", top: "-10px", height: "32px", width: "18px", borderBottomLeftRadius: "12px", borderLeft: "2px solid #444", borderBottom: "2px solid #444", background: "transparent" }} />
+                <div className={`${subtaskNodeClass} tree-subtask-row`}>
+                    {hasExpandedChildren && (
+                        <div className="tree-line" aria-hidden="true" />
+                    )}
+                    <div className="tree-connector" aria-hidden="true" />
 
-                    <form onSubmit={e => { e.preventDefault(); handle_add_sub(); }} style={{ display: "inline" }}>
+                    <form onSubmit={e => { e.preventDefault(); handle_add_sub(); }} className="tree-subtask-form">
                         <input
                             ref={subtaskInputRef}
                             autoFocus

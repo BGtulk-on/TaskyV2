@@ -1,4 +1,4 @@
-const CURRENT_SCHEMA_VERSION = 2
+const CURRENT_SCHEMA_VERSION = 3
 
 async function initDb(sql) {
     try {
@@ -8,6 +8,8 @@ async function initDb(sql) {
                 to_regclass('public.users') AS t_users,
                 to_regclass('public.tsk_list') AS t_tasks,
                 to_regclass('public.task_shares') AS t_shares,
+                to_regclass('public.task_comments') AS t_comments,
+                to_regclass('public.idx_task_comments_task_id_id') AS i_comments,
                 to_regclass('public.revoked_tokens') AS t_revoked,
                 to_regclass('public.rate_limits') AS t_rates,
                 to_regclass('public.idx_tsk_list_user_parent') AS i_tasks_up,
@@ -21,6 +23,8 @@ async function initDb(sql) {
             meta[0].t_users &&
             meta[0].t_tasks &&
             meta[0].t_shares &&
+            meta[0].t_comments &&
+            meta[0].i_comments &&
             meta[0].t_revoked &&
             meta[0].t_rates &&
             meta[0].i_tasks_up &&
@@ -72,6 +76,16 @@ async function initDb(sql) {
     `
 
     await Promise.all([
+        sql`
+            CREATE TABLE IF NOT EXISTS task_comments (
+                id SERIAL PRIMARY KEY,
+                task_id INTEGER NOT NULL REFERENCES tsk_list(id) ON DELETE CASCADE,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                body TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                edited_at TIMESTAMPTZ
+            )
+        `,
         sql`
             CREATE TABLE IF NOT EXISTS revoked_tokens (
                 jti TEXT PRIMARY KEY,
@@ -226,6 +240,7 @@ async function initDb(sql) {
         sql`CREATE INDEX IF NOT EXISTS idx_task_shares_task_id ON task_shares(task_id)`,
         sql`CREATE INDEX IF NOT EXISTS idx_task_shares_user_id ON task_shares(user_id)`,
         sql`CREATE INDEX IF NOT EXISTS idx_task_shares_user_task ON task_shares(user_id, task_id)`,
+        sql`CREATE INDEX IF NOT EXISTS idx_task_comments_task_id_id ON task_comments(task_id, id)`,
         sql`CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires_at ON revoked_tokens(expires_at)`,
         sql`CREATE INDEX IF NOT EXISTS idx_rate_limits_reset_at ON rate_limits(reset_at)`
     ])

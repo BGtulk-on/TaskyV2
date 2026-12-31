@@ -11,6 +11,7 @@ import './App.css'
 
 const GuestPage = lazy(() => import('./GuestPage'))
 const SettingsModal = lazy(() => import('./components/SettingsModal'))
+const HelpModal = lazy(() => import('./components/HelpModal'))
 
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID
 
@@ -74,10 +75,12 @@ function App() {
   const [rootPrjName, setRootPrjName] = useState("")
   const [isCreatingSubmitting, setIsCreatingSubmitting] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
+  const [showHelp, setShowHelp] = useState(false)
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [showLanding, setShowLanding] = useState(true)
   const [showGuest, setShowGuest] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
+  const [hasLoaded, setHasLoaded] = useState(false)
   const [loadError, setLoadError] = useState("")
   const [actionError, setActionError] = useState("")
   const [authError, setAuthError] = useState("")
@@ -108,12 +111,14 @@ function App() {
   const userRef = useRef(user)
   const tokenRef = useRef(token)
   const prefsRef = useRef(prefs)
+  const modalOpenRef = useRef(false)
   const handleLogoutRef = useRef(() => {})
 
   useEffect(() => { dataListRef.current = dataList }, [dataList])
   useEffect(() => { userRef.current = user }, [user])
   useEffect(() => { tokenRef.current = token }, [token])
   useEffect(() => { prefsRef.current = prefs }, [prefs])
+  useEffect(() => { modalOpenRef.current = showHelp || showSettings }, [showHelp, showSettings])
 
   useEffect(() => {
     try {
@@ -164,6 +169,7 @@ function App() {
     tokenRef.current = t
     userRef.current = u
     setAuthError("")
+    setHasLoaded(false)
     setLoadError("")
     setActionError("")
     setTreeStale(false)
@@ -213,6 +219,8 @@ function App() {
       setJustDoneIds([])
       setIsCreatingRoot(false)
       setShowSettings(false)
+      setShowHelp(false)
+      setHasLoaded(false)
       setTreeStale(false)
       setLoadError("")
       setActionError("")
@@ -270,6 +278,7 @@ function App() {
           setUser(res.data.user)
           saveUserToStorage(res.data.user)
         }
+        setHasLoaded(true)
         setIsLoading(false)
       })
       .catch(err => {
@@ -389,13 +398,16 @@ function App() {
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
+        if (modalOpenRef.current) return
         setIsCreatingRoot(false)
         uiStore.setState({ pendingParentId: null })
         return
       }
 
       if (e.key === 'Enter') {
-        if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return
+        if (modalOpenRef.current) return
+        const active = document.activeElement
+        if (active && (['INPUT', 'TEXTAREA', 'BUTTON', 'SELECT', 'A'].includes(active.tagName) || active.isContentEditable)) return
 
         const { selectedId } = uiStore.getState()
         if (selectedId) {
@@ -688,6 +700,15 @@ function App() {
     uiStore.setState({ pendingParentId: id })
   }, [uiStore])
 
+  const commentApi = useMemo(() => ({
+    list: (taskId, before) => axios.get('/api/comments', {
+      params: before != null ? { task_id: taskId, before } : { task_id: taskId }
+    }).then(res => res.data),
+    create: (taskId, body) => axios.post('/api/comments', { task_id: taskId, body }).then(res => res.data),
+    edit: (taskId, id, body) => axios.post('/api/edit_comment', { task_id: taskId, id, body }).then(res => res.data),
+    remove: (taskId, id) => axios.post('/api/delete_comment', { task_id: taskId, id }).then(res => res.data)
+  }), [])
+
   const ctxVal = useMemo(() => ({
     uiStore,
     onSelect,
@@ -700,6 +721,7 @@ function App() {
     onDetailsToggle: handleToggleDetails,
     onShare: share_task,
     onRemoveContributor: remove_contributor,
+    commentApi,
     prefs,
     currentUser: user
   }), [
@@ -714,6 +736,7 @@ function App() {
     handleToggleDetails,
     share_task,
     remove_contributor,
+    commentApi,
     prefs,
     user
   ])
@@ -794,7 +817,27 @@ function App() {
             <span className="user-greeting">Hi, {user.username}</span>
           </div>
           <div className="header-actions">
-            <button onClick={() => setShowSettings(true)} title="Settings" className={`settings-btn ${showSettings ? "active" : ""}`}>
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); setShowHelp(true) }}
+              title="Help guide"
+              aria-label="Help guide"
+              aria-expanded={showHelp}
+              className={`help-btn ${showHelp ? "active" : ""}`}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"></circle>
+                <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+                <line x1="12" y1="17" x2="12.01" y2="17"></line>
+              </svg>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); setShowSettings(true) }}
+              title="Settings"
+              aria-label="Settings"
+              className={`settings-btn ${showSettings ? "active" : ""}`}
+            >
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="3"></circle>
                 <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
@@ -841,6 +884,35 @@ function App() {
             </div>
           ) : (
             <>
+              {hasLoaded && myProjects.length === 0 && sharedProjects.length === 0 && (
+                <div className="empty-tutorial-card" onClick={e => e.stopPropagation()}>
+                  <h3 className="empty-tutorial-title">No projects yet</h3>
+                  <p className="empty-tutorial-desc">
+                    Create your first project or walk through the quick video tutorial to learn how Tasky works.
+                  </p>
+                  <div className="empty-tutorial-actions">
+                    <button
+                      type="button"
+                      className="tutorial-cta-btn"
+                      onClick={(e) => { e.stopPropagation(); setShowHelp(true) }}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="10"></circle>
+                        <polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none"></polygon>
+                      </svg>
+                      <span>Watch Tutorial</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tutorial-secondary-btn"
+                      onClick={(e) => { e.stopPropagation(); setIsCreatingRoot(true) }}
+                    >
+                      + New Project
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {myProjects.map((node, index) => (
                 <div key={node.id} className="project-item">
                   <TaskTree
@@ -893,6 +965,15 @@ function App() {
             </>
           )}
         </div>
+
+        {showHelp && (
+          <Suspense fallback={null}>
+            <HelpModal
+              isMobile={isMobile}
+              onClose={() => setShowHelp(false)}
+            />
+          </Suspense>
+        )}
 
         {showSettings && (
           <Suspense fallback={null}>

@@ -704,6 +704,74 @@ function createApiHandler(options = {}) {
                 return res.json({ message: 'success', token, user: updatedUser })
             }
 
+            if ((method === 'GET' && path === '/comments') ||
+                (method === 'POST' && ['/comments', '/edit_comment', '/delete_comment'].includes(path))) {
+                const taskId = parsePositiveInt(method === 'GET' ? getQueryParam('task_id') : body.task_id)
+                if (!taskId || taskId > 2147483647) return res.status(400).json({ error: 'Invalid task_id' })
+
+                const access = await canAccessTask(sql, taskId, userId)
+                if (!access.exists) return res.status(404).json({ error: 'Task not found' })
+                if (!access.allowed) return res.status(403).json({ error: 'Not authorized' })
+
+                if (method === 'GET') {
+                    const cursor = getQueryParam('before')
+                    const before = parsePositiveInt(cursor)
+                    if (cursor != null && (!before || before > 2147483647)) {
+                        return res.status(400).json({ error: 'Invalid comment cursor' })
+                    }
+                    // Send each author's avatar just once, even on a long conversation.
+                    const [page] = await sql`
+                        WITH recent AS (
+                            SELECT id, user_id, body, created_at, edited_at
+                            FROM task_comments
+                            WHERE task_id = ${taskId} AND id <= ${before ? before - 1 : 2147483647}
+                            ORDER BY id DESC LIMIT 21
+                        ), comments AS (
+                            SELECT * FROM recent ORDER BY id DESC LIMIT 20
+                        )
+                        SELECT
+                            COALESCE((SELECT json_agg(c ORDER BY c.id) FROM comments c), '[]') AS data,
+                            (SELECT count(*) > 20 FROM recent) AS has_more,
+                            COALESCE((SELECT json_object_agg(u.id, json_build_object(
+                                'username', u.username, 'profile_pic', u.profile_pic))
+                                FROM users u WHERE u.id IN (SELECT user_id FROM comments)), '{}') AS authors
+                    `
+                    return res.json(page)
+                }
+
+                const id = parsePositiveInt(body.id)
+                if (path !== '/comments' && (!id || id > 2147483647)) {
+                    return res.status(400).json({ error: 'Invalid comment id' })
+                }
+                if (path === '/delete_comment') {
+                    const deleted = await sql`
+                        DELETE FROM task_comments
+                        WHERE id = ${id} AND task_id = ${taskId} AND user_id = ${userId}
+                        RETURNING id
+                    `
+                    if (!deleted.length) return res.status(404).json({ error: 'Comment not found' })
+                    return res.json({ message: 'success' })
+                }
+
+                const content = typeof body.body === 'string' ? body.body.trim() : ''
+                if (!content || content.length > 4000 || content.includes('\0')) {
+                    return res.status(400).json({ error: 'Comments must contain 1 to 4000 characters.' })
+                }
+                const [comment] = path === '/edit_comment'
+                    ? await sql`
+                        UPDATE task_comments SET body = ${content}, edited_at = NOW()
+                        WHERE id = ${id} AND task_id = ${taskId} AND user_id = ${userId}
+                        RETURNING id, user_id, body, created_at, edited_at
+                    `
+                    : await sql`
+                        INSERT INTO task_comments (task_id, user_id, body)
+                        VALUES (${taskId}, ${userId}, ${content})
+                        RETURNING id, user_id, body, created_at, edited_at
+                    `
+                if (!comment) return res.status(404).json({ error: 'Comment not found' })
+                return res.json({ data: comment })
+            }
+
             if (path === '/share_task' && method === 'POST') {
                 const taskId = parsePositiveInt(body.task_id)
                 if (!taskId) return res.status(400).json({ error: 'Invalid task_id' })

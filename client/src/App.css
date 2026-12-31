@@ -91,6 +91,27 @@
   gap: 15px;
 }
 
+.help-btn {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: #666;
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 6px;
+  transition: color 0.2s;
+}
+
+.help-btn:focus-visible {
+  outline: 2px solid #f16a50;
+  outline-offset: 2px;
+}
+
+.help-btn.active {
+  color: #f16a50;
+}
+
 .settings-btn {
   background: transparent;
   border: none;
@@ -98,15 +119,18 @@
   color: #666;
   display: flex;
   align-items: center;
+  padding: 2px;
+  border-radius: 6px;
   transition: color 0.2s;
+}
+
+.settings-btn:focus-visible {
+  outline: 2px solid #f16a50;
+  outline-offset: 2px;
 }
 
 .settings-btn svg {
   transition: transform 0.3s ease;
-}
-
-.settings-btn:hover {
-  color: wheat;
 }
 
 .settings-btn.active {
@@ -115,6 +139,13 @@
 
 .settings-btn.active svg {
   transform: rotate(180deg);
+}
+
+@media (hover: hover) {
+  .help-btn:hover,
+  .settings-btn:hover {
+    color: wheat;
+  }
 }
 
 .logout-btn {
@@ -207,6 +238,137 @@
   margin-top: 50px;
   color: #444;
   font-size: 14px;
+}
+
+.empty-tutorial-card {
+  max-width: 30rem;
+  margin: 1.5rem auto;
+  padding: 1.5rem;
+  background: #111;
+  border: 1px solid #262626;
+  border-radius: 0.875rem;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 8px 24px rgba(0, 0, 0, 0.4);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 0.75rem;
+}
+
+.empty-tutorial-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: #f5ece0;
+}
+
+.empty-tutorial-desc {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: #888;
+}
+
+.empty-tutorial-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  margin-top: 0.25rem;
+}
+
+.guest-tutorial-banner {
+  margin-bottom: 1.5rem;
+  padding: 0.75rem 1rem;
+  background: #111;
+  border: 1px solid #262626;
+  border-radius: 0.75rem;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 4px 16px rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.guest-tutorial-copy {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-width: 0;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  color: #bbb;
+}
+
+.guest-tutorial-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 0.5rem;
+  background: rgba(241, 106, 80, 0.14);
+  color: #f16a50;
+  flex-shrink: 0;
+}
+
+.tutorial-cta-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.5rem 1rem;
+  border-radius: 0.5rem;
+  border: 1px solid transparent;
+  background: #f16a50;
+  color: #fff;
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.2s, transform 0.15s;
+}
+
+.tutorial-cta-btn:active {
+  transform: scale(0.97);
+}
+
+.tutorial-cta-btn:focus-visible {
+  outline: 2px solid #f16a50;
+  outline-offset: 2px;
+}
+
+.tutorial-secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.5rem 1rem;
+  border-radius: 0.5rem;
+  border: 1px solid #333;
+  background: #1a1a1a;
+  color: wheat;
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.2s, border-color 0.2s;
+}
+
+.tutorial-secondary-btn:focus-visible {
+  outline: 2px solid #f16a50;
+  outline-offset: 2px;
 }
 
 
@@ -882,7 +1044,11 @@
   --tree-indent: 20px;
   --tree-conn-left: -18px;
   --tree-conn-width: 14px;
+  --tree-conn-height: 17px;
   --tree-conn-radius: 10px;
+  --tree-conn-stroke: 2px;
+  /* Must remain opaque so overlapping trunk and elbow borders blend seamlessly */
+  --tree-conn-color: #444;
   margin-left: var(--tree-indent);
 }
 
@@ -896,12 +1062,12 @@
 .tree-connector {
   position: absolute;
   left: var(--tree-conn-left, -18px);
-  top: 2px;
-  height: 16px;
+  top: 0;
+  height: var(--tree-conn-height, 17px);
   width: var(--tree-conn-width, 14px);
   border-bottom-left-radius: var(--tree-conn-radius, 10px);
-  border-left: 2px solid #555;
-  border-bottom: 2px solid #555;
+  border-left: var(--tree-conn-stroke, 2px) solid var(--tree-conn-color, #444);
+  border-bottom: var(--tree-conn-stroke, 2px) solid var(--tree-conn-color, #444);
   background: transparent;
   pointer-events: none;
 }
@@ -909,11 +1075,25 @@
 .tree-line {
   position: absolute;
   left: var(--tree-conn-left, -18px);
-  top: 13px;
-  bottom: 0;
-  width: 2px;
-  background: #444;
+  top: 0;
+  bottom: -1px;
+  width: 0;
+  border-left: var(--tree-conn-stroke, 2px) solid var(--tree-conn-color, #444);
+  background: transparent;
   pointer-events: none;
+}
+
+.tree-subtask-row {
+  padding: 4px 0;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+}
+
+.tree-subtask-form {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* Error feedback */
@@ -1007,27 +1187,18 @@
   .tree-node--nested {
     --tree-indent: 14px;
     --tree-conn-left: -12px;
-    --tree-conn-width: 10px;
-    --tree-conn-radius: 8px;
+    --tree-conn-width: 9px;
+    --tree-conn-radius: 7px;
   }
 
   .tree-node--deep-mobile,
   .tree-node--deep {
     --tree-indent: 4px;
     --tree-conn-left: -4px;
-    --tree-conn-width: 4px;
+    --tree-conn-width: 3px;
+    --tree-conn-height: 16px;
     --tree-conn-radius: 3px;
-  }
-
-  .tree-node--deep-mobile > .tree-connector,
-  .tree-node--deep > .tree-connector {
-    border-left-width: 1px;
-    border-bottom-width: 1px;
-  }
-
-  .tree-node--deep-mobile > .tree-line,
-  .tree-node--deep > .tree-line {
-    width: 1px;
+    --tree-conn-stroke: 1px;
   }
 
   .update-toast {
@@ -1071,5 +1242,26 @@
   .error-toast-dismiss {
     padding: 8px 6px;
     font-size: 16px;
+  }
+
+  .guest-tutorial-banner {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.75rem;
+  }
+
+  .guest-tutorial-banner .tutorial-cta-btn {
+    width: 100%;
+  }
+}
+
+@media (hover: hover) {
+  .tutorial-cta-btn:hover {
+    background: #e25a40;
+  }
+
+  .tutorial-secondary-btn:hover {
+    background: #222;
+    border-color: #4a4a4a;
   }
 }

@@ -68,7 +68,7 @@ function Landing({ onGo }) {
                     </p>
 
                     <div className="btn_box">
-                        <button className="btn_st p_btn pulse_btn" onClick={onGo}>Get Started Now</button>
+                        <button className="btn_st p_btn pulse_btn" onClick={onGo}>Create your first task</button>
                     </div>
                 </div>
 
