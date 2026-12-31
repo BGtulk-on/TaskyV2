@@ -9,7 +9,8 @@ const jwt = require('jsonwebtoken')
 const axios = require('axios')
 
 const { createSqlClient } = require('../src/db')
-const { initDb } = require('../src/schema')
+const { initDb, CURRENT_SCHEMA_VERSION } = require('../src/schema')
+const { computeDigestFromTasks, deleteTaskSubtree } = require('../src/queries')
 const { createApiHandler } = require('../src/handler')
 
 const PG_BIN_DIR = '/usr/lib/postgresql/16/bin'
@@ -768,5 +769,312 @@ describe('TaskyV2 Backend API integration tests', () => {
             body: { username: 'nobody', password: 'WrongPassword1!' }
         })
         assert.equal(otherIp.status, 401)
+    })
+
+    it('uses 1-round-trip initDb fast path, records schema_meta v2, and creates composite indexes', async () => {
+        const metaRows = await sql`SELECT id, version FROM schema_meta WHERE id = 1`
+        assert.deepEqual(metaRows, [{ id: 1, version: CURRENT_SCHEMA_VERSION }])
+        assert.equal(CURRENT_SCHEMA_VERSION, 2)
+
+        const indexRows = await sql`
+            SELECT indexname
+            FROM pg_indexes
+            WHERE schemaname = 'public'
+              AND indexname IN ('idx_tsk_list_user_parent', 'idx_task_shares_user_task')
+            ORDER BY indexname
+        `
+        assert.deepEqual(
+            indexRows.map(r => r.indexname),
+            ['idx_task_shares_user_task', 'idx_tsk_list_user_parent']
+        )
+
+        let queryCount = 0
+        const countingSql = (strings, ...values) => {
+            queryCount++
+            return sql(strings, ...values)
+        }
+        await initDb(countingSql)
+        assert.equal(queryCount, 1, 'Warm initDb fast path must run exactly 1 DB query')
+    })
+
+    it('maintains byte-for-byte digest parity between GET /get_all (JS) and GET /tree_digest (SQL)', async () => {
+        const alice = await registerUser('alice', 'alice@test.com', 'Password1!', 'https://example.com/alice.png')
+        const bob = await registerUser('bob', 'bob@test.com', 'Password1!', 'https://example.com/bob.png')
+        const carol = await registerUser('carol', 'carol@test.com', 'Password1!', null)
+
+        // Empty tree parity
+        const emptyAll = await invokeHandler(handler, {
+            method: 'GET',
+            url: '/api/get_all',
+            headers: authHeaders(alice.token)
+        })
+        const emptyDigest = await invokeHandler(handler, {
+            method: 'GET',
+            url: '/api/tree_digest',
+            headers: authHeaders(alice.token)
+        })
+        assert.equal(emptyAll.status, 200)
+        assert.equal(emptyAll.headers['cache-control'], 'no-store')
+        assert.equal(emptyAll.body.digest, 'd41d8cd98f00b204e9800998ecf8427e')
+        assert.equal(emptyAll.body.digest, emptyDigest.body.digest)
+        assert.equal(computeDigestFromTasks([]), emptyDigest.body.digest)
+
+        // Populated tree parity (root + child with all fields)
+        const root = await invokeHandler(handler, {
+            method: 'POST',
+            url: '/api/add_tsk',
+            headers: authHeaders(alice.token),
+            body: { name: 'Root', assigned_to: 'alice' }
+        })
+        const child = await invokeHandler(handler, {
+            method: 'POST',
+            url: '/api/add_tsk',
+            headers: authHeaders(alice.token),
+            body: { name: 'Child', parent_id: root.body.id, assigned_to: 'bob, carol' }
+        })
+        await invokeHandler(handler, {
+            method: 'POST',
+            url: '/api/update_status',
+            headers: authHeaders(alice.token),
+            body: { id: child.body.id, is_done: true }
+        })
+        for (const [field, value] of [
+            ['priority', 'High'],
+            ['description', 'Detailed description'],
+            ['start_date', '2026-02-01'],
+            ['end_date', '2026-02-14'],
+            ['links', 'https://example.com/spec'],
+            ['notes', 'Line 1\nLine 2']
+        ]) {
+            const upd = await invokeHandler(handler, {
+                method: 'POST',
+                url: '/api/update_details',
+                headers: authHeaders(alice.token),
+                body: { id: root.body.id, field, value }
+            })
+            assert.equal(upd.status, 200)
+        }
+
+        const popAll = await invokeHandler(handler, {
+            method: 'GET',
+            url: '/api/get_all',
+            headers: authHeaders(alice.token)
+        })
+        const popDigest = await invokeHandler(handler, {
+            method: 'GET',
+            url: '/api/tree_digest',
+            headers: authHeaders(alice.token)
+        })
+        assert.equal(popAll.body.digest, popDigest.body.digest)
+
+        // Multi-contributor shared tree parity (share with carol then bob to test ordering)
+        const shareCarol = await invokeHandler(handler, {
+            method: 'POST',
+            url: '/api/share_task',
+            headers: authHeaders(alice.token),
+            body: { task_id: root.body.id, username: 'carol' }
+        })
+        assert.equal(shareCarol.status, 200)
+        assert.deepEqual(shareCarol.body.contributor, {
+            id: carol.user.id,
+            username: 'carol',
+            profile_pic: null
+        })
+
+        const shareBob = await invokeHandler(handler, {
+            method: 'POST',
+            url: '/api/share_task',
+            headers: authHeaders(alice.token),
+            body: { task_id: root.body.id, username: 'bob' }
+        })
+        assert.equal(shareBob.status, 200)
+        assert.deepEqual(shareBob.body.contributor, {
+            id: bob.user.id,
+            username: 'bob',
+            profile_pic: 'https://example.com/bob.png'
+        })
+
+        // Duplicate share still returns 400
+        const dupShare = await invokeHandler(handler, {
+            method: 'POST',
+            url: '/api/share_task',
+            headers: authHeaders(alice.token),
+            body: { task_id: root.body.id, username: 'bob' }
+        })
+        assert.equal(dupShare.status, 400)
+        assert.equal(dupShare.body.error, 'Already shared with user')
+
+        // Verify parity for both owner and contributor views
+        for (const token of [alice.token, bob.token]) {
+            const allRes = await invokeHandler(handler, {
+                method: 'GET',
+                url: '/api/get_all',
+                headers: authHeaders(token)
+            })
+            const digRes = await invokeHandler(handler, {
+                method: 'GET',
+                url: '/api/tree_digest',
+                headers: authHeaders(token)
+            })
+            assert.equal(allRes.status, 200)
+            assert.equal(allRes.body.digest, digRes.body.digest)
+            const rootTask = allRes.body.data.find(t => t.id === root.body.id)
+            assert.equal(rootTask.owner_name, 'alice')
+            assert.deepEqual(
+                rootTask.contributors.map(c => c.username),
+                ['bob', 'carol']
+            )
+            assert.equal(rootTask.contributors[0].task_id, root.body.id)
+        }
+    })
+
+    it('parallel pre-flight returns 429 on rate-limited requests even with missing, invalid, or revoked tokens', async () => {
+        const limitedHandler = createApiHandler({
+            sql,
+            jwtSecret: TEST_JWT_SECRET,
+            rateLimitEnabled: true
+        })
+
+        const alice = await registerUser('alice', 'alice@test.com')
+        await invokeHandler(limitedHandler, {
+            method: 'POST',
+            url: '/api/logout',
+            headers: authHeaders(alice.token)
+        })
+
+        await sql`
+            INSERT INTO rate_limits (key, count, reset_at)
+            VALUES ('gen:198.51.100.99', 300, NOW() + INTERVAL '5 minutes')
+        `
+
+        const cases = [
+            { label: 'missing', headers: { 'x-forwarded-for': '198.51.100.99' } },
+            {
+                label: 'invalid',
+                headers: {
+                    'x-forwarded-for': '198.51.100.99',
+                    authorization: 'Bearer not-a-valid-jwt'
+                }
+            },
+            {
+                label: 'revoked',
+                headers: {
+                    'x-forwarded-for': '198.51.100.99',
+                    ...authHeaders(alice.token)
+                }
+            }
+        ]
+
+        for (const c of cases) {
+            const res = await invokeHandler(limitedHandler, {
+                method: 'GET',
+                url: '/api/me',
+                headers: c.headers
+            })
+            assert.equal(res.status, 429, `Expected 429 for ${c.label} token`)
+            assert.ok(Number(res.headers['retry-after']) >= 1)
+            assert.equal(res.headers['cache-control'], 'no-store')
+        }
+    })
+
+    it('deletes entire subtree and task_shares atomically in a single CTE statement', async () => {
+        const alice = await registerUser('alice', 'alice@test.com')
+        const bob = await registerUser('bob', 'bob@test.com')
+        const carol = await registerUser('carol', 'carol@test.com')
+
+        const root = await invokeHandler(handler, {
+            method: 'POST',
+            url: '/api/add_tsk',
+            headers: authHeaders(alice.token),
+            body: { name: 'Root' }
+        })
+        const child = await invokeHandler(handler, {
+            method: 'POST',
+            url: '/api/add_tsk',
+            headers: authHeaders(alice.token),
+            body: { name: 'Child', parent_id: root.body.id }
+        })
+        const grand = await invokeHandler(handler, {
+            method: 'POST',
+            url: '/api/add_tsk',
+            headers: authHeaders(alice.token),
+            body: { name: 'Grandchild', parent_id: child.body.id }
+        })
+        const unrelated = await invokeHandler(handler, {
+            method: 'POST',
+            url: '/api/add_tsk',
+            headers: authHeaders(alice.token),
+            body: { name: 'KeepMe' }
+        })
+
+        await sql`INSERT INTO task_shares (task_id, user_id) VALUES (${root.body.id}, ${bob.user.id})`
+        await sql`INSERT INTO task_shares (task_id, user_id) VALUES (${child.body.id}, ${carol.user.id})`
+        await sql`INSERT INTO task_shares (task_id, user_id) VALUES (${grand.body.id}, ${bob.user.id})`
+        await sql`INSERT INTO task_shares (task_id, user_id) VALUES (${unrelated.body.id}, ${bob.user.id})`
+
+        let queryCount = 0
+        const countingSql = (strings, ...values) => {
+            queryCount++
+            return sql(strings, ...values)
+        }
+        await deleteTaskSubtree(countingSql, root.body.id)
+        assert.equal(queryCount, 1, 'deleteTaskSubtree must execute exactly 1 SQL statement')
+
+        const remainingTasks = await sql`SELECT id FROM tsk_list`
+        assert.deepEqual(remainingTasks.map(t => t.id), [unrelated.body.id])
+
+        const remainingShares = await sql`SELECT task_id, user_id FROM task_shares`
+        assert.deepEqual(remainingShares, [{ task_id: unrelated.body.id, user_id: bob.user.id }])
+    })
+
+    it('generates unique OAuth usernames in 1 lookup query including 10-char collisions and prunes expired revoked tokens on logout', async () => {
+        await registerUser('abcdefghij', 'u1@test.com')
+        await registerUser('abcdefghi1', 'u2@test.com')
+        await registerUser('john_doe_a', 'u3@test.com')
+
+        let selectUserCount = 0
+        const countingSql = (strings, ...values) => {
+            const text = strings.join('?')
+            if (text.includes('SELECT username FROM users') && text.includes('LIKE')) {
+                selectUserCount++
+            }
+            return sql(strings, ...values)
+        }
+
+        const oauthHandler = createApiHandler({
+            sql: countingSql,
+            jwtSecret: TEST_JWT_SECRET,
+            rateLimitEnabled: false,
+            verifyGoogleToken: async () => ({
+                email: 'newuser@test.com',
+                email_verified: true,
+                name: 'abcdefghij_extra'
+            })
+        })
+
+        const oauthRes = await invokeHandler(oauthHandler, {
+            method: 'POST',
+            url: '/api/login_google',
+            body: { token: 'fake-token' }
+        })
+        assert.equal(oauthRes.status, 200)
+        assert.equal(oauthRes.body.user.username, 'abcdefghi2')
+        assert.equal(selectUserCount, 1)
+
+        // Folded expired revoked_tokens cleanup on logout
+        await sql`
+            INSERT INTO revoked_tokens (jti, expires_at)
+            VALUES ('expired-jti', NOW() - INTERVAL '1 hour')
+        `
+        const logoutRes = await invokeHandler(handler, {
+            method: 'POST',
+            url: '/api/logout',
+            headers: authHeaders(oauthRes.body.token)
+        })
+        assert.equal(logoutRes.status, 200)
+
+        const remainingRevoked = await sql`SELECT jti FROM revoked_tokens`
+        assert.equal(remainingRevoked.length, 1)
+        assert.notEqual(remainingRevoked[0].jti, 'expired-jti')
     })
 })

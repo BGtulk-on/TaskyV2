@@ -17,18 +17,26 @@ function getClientIp(req) {
 async function checkRateLimit(sql, { key, max, windowMs }) {
     const windowSeconds = Math.max(1, Math.ceil(windowMs / 1000))
 
-    if (Math.random() < 0.05) {
-        await sql`DELETE FROM rate_limits WHERE reset_at < NOW()`
-    }
-
-    const rows = await sql`
-        INSERT INTO rate_limits (key, count, reset_at)
-        VALUES (${key}, 1, NOW() + (${windowSeconds} * INTERVAL '1 second'))
-        ON CONFLICT (key) DO UPDATE SET
-            count = CASE WHEN rate_limits.reset_at <= NOW() THEN 1 ELSE rate_limits.count + 1 END,
-            reset_at = CASE WHEN rate_limits.reset_at <= NOW() THEN NOW() + (${windowSeconds} * INTERVAL '1 second') ELSE rate_limits.reset_at END
-        RETURNING count, GREATEST(1, CEIL(EXTRACT(EPOCH FROM (reset_at - NOW()))))::int AS retry_after
-    `
+    const rows = Math.random() < 0.02
+        ? await sql`
+            WITH pruned AS (
+                DELETE FROM rate_limits WHERE reset_at < NOW() AND key <> ${key}
+            )
+            INSERT INTO rate_limits (key, count, reset_at)
+            VALUES (${key}, 1, NOW() + (${windowSeconds} * INTERVAL '1 second'))
+            ON CONFLICT (key) DO UPDATE SET
+                count = CASE WHEN rate_limits.reset_at <= NOW() THEN 1 ELSE rate_limits.count + 1 END,
+                reset_at = CASE WHEN rate_limits.reset_at <= NOW() THEN NOW() + (${windowSeconds} * INTERVAL '1 second') ELSE rate_limits.reset_at END
+            RETURNING count, GREATEST(1, CEIL(EXTRACT(EPOCH FROM (reset_at - NOW()))))::int AS retry_after
+        `
+        : await sql`
+            INSERT INTO rate_limits (key, count, reset_at)
+            VALUES (${key}, 1, NOW() + (${windowSeconds} * INTERVAL '1 second'))
+            ON CONFLICT (key) DO UPDATE SET
+                count = CASE WHEN rate_limits.reset_at <= NOW() THEN 1 ELSE rate_limits.count + 1 END,
+                reset_at = CASE WHEN rate_limits.reset_at <= NOW() THEN NOW() + (${windowSeconds} * INTERVAL '1 second') ELSE rate_limits.reset_at END
+            RETURNING count, GREATEST(1, CEIL(EXTRACT(EPOCH FROM (reset_at - NOW()))))::int AS retry_after
+        `
 
     const row = rows[0]
     return {
@@ -38,17 +46,21 @@ async function checkRateLimit(sql, { key, max, windowMs }) {
     }
 }
 
-async function enforceRateLimit(sql, req, res, path) {
+async function checkRateLimitForRequest(sql, req, path) {
     const ip = getClientIp(req)
     const isAuth = AUTH_PATHS.has(path)
     const limit = isAuth ? AUTH_LIMIT : GENERAL_LIMIT
     const key = `${isAuth ? 'auth' : 'gen'}:${ip}`
 
-    const result = await checkRateLimit(sql, {
+    return checkRateLimit(sql, {
         key,
         max: limit.max,
         windowMs: limit.windowMs
     })
+}
+
+async function enforceRateLimit(sql, req, res, path) {
+    const result = await checkRateLimitForRequest(sql, req, path)
 
     if (!result.allowed) {
         res.setHeader('Retry-After', String(result.retryAfter))
@@ -65,5 +77,6 @@ module.exports = {
     GENERAL_LIMIT,
     getClientIp,
     checkRateLimit,
+    checkRateLimitForRequest,
     enforceRateLimit
 }

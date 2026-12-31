@@ -1,4 +1,5 @@
 require('dotenv').config()
+const zlib = require('zlib')
 const express = require('express')
 const cors = require('cors')
 const helmet = require('helmet')
@@ -34,6 +35,46 @@ app.use(cors({
 }))
 app.use(express.json({ limit: '2mb' }))
 app.use(express.urlencoded({ limit: '2mb', extended: true }))
+
+app.use((req, res, next) => {
+    if (req.method === 'HEAD') return next()
+    const acceptEncoding = String(req.headers['accept-encoding'] || '')
+    if (!/\bgzip\b/i.test(acceptEncoding)) return next()
+
+    const originalSend = res.send.bind(res)
+    res.send = (body) => {
+        if (res.headersSent) return res
+        if (res.getHeader('Content-Encoding')) return originalSend(body)
+
+        const contentType = String(res.getHeader('Content-Type') || '')
+        const isJson = contentType.includes('application/json') || contentType.includes('+json')
+        if (!isJson || body === undefined || body === null) {
+            return originalSend(body)
+        }
+
+        const rawBuffer = Buffer.isBuffer(body)
+            ? body
+            : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body), 'utf8')
+
+        res.vary('Accept-Encoding')
+        if (rawBuffer.length <= 1024) {
+            return originalSend(body)
+        }
+
+        zlib.gzip(rawBuffer, (err, compressed) => {
+            if (res.headersSent) return
+            if (err) return originalSend(body)
+            res.setHeader('Content-Encoding', 'gzip')
+            res.removeHeader('Content-Length')
+            res.setHeader('Content-Length', compressed.length)
+            res.end(compressed)
+        })
+
+        return res
+    }
+
+    next()
+})
 
 const apiHandler = createApiHandler({
     sql,
