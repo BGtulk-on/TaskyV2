@@ -1,10 +1,12 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore, memo, lazy, Suspense } from 'react'
 import { useLongPress } from 'use-long-press'
-import axios from 'axios'
 import { useTaskContext } from '../context/TaskContext'
-import ReactMarkdown from 'react-markdown'
+
+const TaskDetailsPanel = lazy(() => import('./TaskDetailsPanel'))
 
 const MS_PER_DAY = 86400000
+const EMPTY_CONTRIBUTORS = []
+const NOOP_SUBSCRIBE = () => () => {}
 
 const parseLocalDate = (str) => {
     if (!str || typeof str !== 'string') return null
@@ -44,17 +46,8 @@ const formatDueLabel = (d) => {
     return `due in ${d} days`
 }
 
-const format_date = (val) => {
-    if (!val) return "_"
-    const p = val.split('-')
-    if (p.length === 3 && p[0].length === 4) {
-        return `${p[1]}/${p[2]}/${p[0]}`
-    }
-    return val
-}
-
-const getMinChildDate = (n) => {
-    if (!n.children || n.children.length === 0) return null
+const getMinChildDate = (children) => {
+    if (!children || children.length === 0) return null
     let minStr = null
     let minTime = Infinity
 
@@ -71,44 +64,104 @@ const getMinChildDate = (n) => {
             if (c.children) check(c.children)
         }
     }
-    check(n.children)
+    check(children)
     return minStr
 }
 
-function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName, canShare = true, parentContributors = [], depth = 0 }) {
-    const { selectedId, pendingParentId, onSelect, onSetPendingParent, submitCtx, onToggle, onDel, onUpdate, onToggleExpanded, openDetailsIds, onDetailsToggle, onShare, onRemoveContributor, prefs, currentUser, reorderedSiblingIds } = useTaskContext()
+const useNodeUiMask = (uiStore, nodeId, fallbackCtx) => {
+    const subscribe = uiStore ? uiStore.subscribe : NOOP_SUBSCRIBE
+    const getSnapshot = () => {
+        if (uiStore) {
+            const s = uiStore.getState()
+            return (
+                (s.selectedId === nodeId ? 1 : 0) |
+                (s.pendingParentId === nodeId ? 2 : 0) |
+                (s.openDetailsSet.has(nodeId) ? 4 : 0) |
+                (s.reorderedSiblingSet.has(nodeId) ? 8 : 0)
+            )
+        }
+        const openDetailsIds = fallbackCtx.openDetailsIds
+        const reorderedSiblingIds = fallbackCtx.reorderedSiblingIds
+        return (
+            (fallbackCtx.selectedId === nodeId ? 1 : 0) |
+            (fallbackCtx.pendingParentId === nodeId ? 2 : 0) |
+            (openDetailsIds && openDetailsIds.includes(nodeId) ? 4 : 0) |
+            (reorderedSiblingIds && reorderedSiblingIds.includes(nodeId) ? 8 : 0)
+        )
+    }
+    return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
+const TaskTree = memo(function TaskTree({
+    node,
+    isRoot = false,
+    isLast = false,
+    ownerName,
+    projectName,
+    canShare = true,
+    parentContributors = EMPTY_CONTRIBUTORS,
+    depth = 0
+}) {
+    const ctx = useTaskContext()
+    const {
+        uiStore,
+        onSelect,
+        onSetPendingParent,
+        submitCtx,
+        onToggle,
+        onDel,
+        onUpdate,
+        onToggleExpanded,
+        onDetailsToggle,
+        onShare,
+        onRemoveContributor,
+        prefs,
+        currentUser
+    } = ctx
+
+    const uiMask = useNodeUiMask(uiStore, node.id, ctx)
+    const isSelected = (uiMask & 1) !== 0
+    const showInput = (uiMask & 2) !== 0
+    const detailsOpen = (uiMask & 4) !== 0
+    const isReorderedSibling = (uiMask & 8) !== 0
 
     const canDelete = canShare || currentUser?.id === 0 || (currentUser && node.user_id === currentUser.id)
 
-    const allContributors = []
-
-    if (currentUser && !allContributors.find(ex => ex.id === currentUser.id)) {
-        allContributors.push({ id: currentUser.id, username: currentUser.username, profile_pic: currentUser.profile_pic })
-    }
-
-    if (node.user_id && node.owner_name && !allContributors.find(ex => ex.id === node.user_id)) {
-        allContributors.push({ id: node.user_id, username: node.owner_name })
-    }
-
-    parentContributors.forEach(c => {
-        if (!allContributors.find(ex => ex.id === c.id)) {
-            allContributors.push(c)
+    const allContributors = useMemo(() => {
+        const list = []
+        const seen = new Set()
+        const pushUnique = (c) => {
+            if (!c || seen.has(c.id)) return
+            seen.add(c.id)
+            list.push(c)
         }
-    })
-    if (node.contributors) {
-        node.contributors.forEach(c => {
-            if (!allContributors.find(ex => ex.id === c.id)) {
-                allContributors.push(c)
-            }
-        })
-    }
+
+        if (currentUser) {
+            pushUnique({ id: currentUser.id, username: currentUser.username, profile_pic: currentUser.profile_pic })
+        }
+        if (node.user_id && node.owner_name) {
+            pushUnique({ id: node.user_id, username: node.owner_name })
+        }
+        if (parentContributors) {
+            for (const c of parentContributors) pushUnique(c)
+        }
+        if (node.contributors) {
+            for (const c of node.contributors) pushUnique(c)
+        }
+        return list
+    }, [currentUser, node.user_id, node.owner_name, node.contributors, parentContributors])
 
     const [open, setOpen] = useState(node.is_expanded === 1)
+    const [prevIsExpandedProp, setPrevIsExpandedProp] = useState(node.is_expanded)
+    if (node.is_expanded !== prevIsExpandedProp) {
+        setPrevIsExpandedProp(node.is_expanded)
+        setOpen(node.is_expanded === 1)
+    }
+
     const [newTsk, setNewTsk] = useState("")
     const [isSubmittingSub, setIsSubmittingSub] = useState(false)
     const submittingSubRef = useRef(false)
 
-    const detailsOpen = openDetailsIds.includes(node.id)
     const [renderDetails, setRenderDetails] = useState(detailsOpen)
     const [detailsExpanded, setDetailsExpanded] = useState(detailsOpen)
     if (detailsOpen && !renderDetails) {
@@ -133,24 +186,57 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
     const [editField, setEditField] = useState(null)
     const [editVal, setEditVal] = useState("")
 
-    const [contributors, setContributors] = useState([])
-    const [contribInput, setContribInput] = useState("")
-
     const isLongPress = useRef(false)
-
-    const isSelected = selectedId === node.id
-    const showInput = pendingParentId === node.id
 
     const [isPressing, setIsPressing] = useState(false)
     const [pressTargetOpen, setPressTargetOpen] = useState(false)
-    const [pressingField, setPressingField] = useState(null)
     const [isJiggling, setIsJiggling] = useState(false)
+
+    const [animateChars, setAnimateChars] = useState(false)
+    const [wavePrimed, setWavePrimed] = useState(false)
+    const [waveFrom, setWaveFrom] = useState({
+        detailsOpen,
+        isSelected,
+        isDone: node.is_done
+    })
+    const [prevCharState, setPrevCharState] = useState({
+        isPressing,
+        detailsOpen,
+        isSelected,
+        isDone: node.is_done
+    })
+
+    const visualChanged =
+        prevCharState.detailsOpen !== detailsOpen ||
+        prevCharState.isSelected !== isSelected ||
+        prevCharState.isDone !== node.is_done
+    const pressStarted = !prevCharState.isPressing && isPressing
+
+    if (pressStarted || visualChanged || prevCharState.isPressing !== isPressing) {
+        const oldState = {
+            detailsOpen: prevCharState.detailsOpen,
+            isSelected: prevCharState.isSelected,
+            isDone: prevCharState.isDone
+        }
+        setPrevCharState({
+            isPressing,
+            detailsOpen,
+            isSelected,
+            isDone: node.is_done
+        })
+        if ((pressStarted || visualChanged) && !animateChars) {
+            setWaveFrom(oldState)
+            setWavePrimed(false)
+            setAnimateChars(true)
+        }
+    }
+
     const prevDetailsOpen = useRef(detailsOpen)
     const prevOpen = useRef(open)
     const prevPriority = useRef(node.priority)
     const prevIsDone = useRef(node.is_done)
     const hasContributors = Boolean(node.contributors && node.contributors.length > 0)
-    const [displayContributors, setDisplayContributors] = useState(node.contributors || [])
+    const [displayContributors, setDisplayContributors] = useState(node.contributors || EMPTY_CONTRIBUTORS)
     const [prevContributorsProp, setPrevContributorsProp] = useState(node.contributors)
     if (node.contributors !== prevContributorsProp) {
         setPrevContributorsProp(node.contributors)
@@ -162,19 +248,38 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
     const touchStartX = useRef(0)
     const touchStartY = useRef(0)
     const isSwiping = useRef(false)
+    const swipeRafRef = useRef(null)
+    const latestSwipeDeltaRef = useRef(0)
     const subtaskInputRef = useRef(null)
     const swipeJiggleTimerRef = useRef(null)
-
-    const fetchContrib = useCallback(() => {
-        axios.get(`/api/get_contr?task_id=${node.id}`)
-            .then(res => setContributors(res.data.data))
-            .catch(err => console.log(err))
-    }, [node.id])
 
     const start_edit = useCallback((field, val) => {
         setEditField(field)
         setEditVal(val)
     }, [])
+
+    useEffect(() => {
+        if (!animateChars || wavePrimed) return
+        let innerRaf = null
+        const outerRaf = requestAnimationFrame(() => {
+            innerRaf = requestAnimationFrame(() => {
+                setWavePrimed(true)
+            })
+        })
+        return () => {
+            cancelAnimationFrame(outerRaf)
+            if (innerRaf !== null) cancelAnimationFrame(innerRaf)
+        }
+    }, [animateChars, wavePrimed])
+
+    useEffect(() => {
+        if (!animateChars || !wavePrimed || isPressing) return
+        const timer = setTimeout(() => {
+            setAnimateChars(false)
+            setWavePrimed(false)
+        }, prefs.holdDelay + 200)
+        return () => clearTimeout(timer)
+    }, [animateChars, wavePrimed, isPressing, prefs.holdDelay])
 
     useEffect(() => {
         if (detailsOpen) {
@@ -245,7 +350,7 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
     useEffect(() => {
         let startTimer = null
         let endTimer = null
-        if (reorderedSiblingIds && reorderedSiblingIds.includes(node.id) && prefs.enableJiggle) {
+        if (isReorderedSibling && prefs.enableJiggle) {
             startTimer = setTimeout(() => {
                 setIsJiggling(true)
                 endTimer = setTimeout(() => setIsJiggling(false), 200)
@@ -255,11 +360,11 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
             if (startTimer) clearTimeout(startTimer)
             if (endTimer) clearTimeout(endTimer)
         }
-    }, [reorderedSiblingIds, node.id, prefs.enableJiggle])
+    }, [isReorderedSibling, prefs.enableJiggle])
 
     useEffect(() => {
         if (hasContributors || displayContributors.length === 0) return
-        const clearTimer = setTimeout(() => setDisplayContributors([]), 300)
+        const clearTimer = setTimeout(() => setDisplayContributors(EMPTY_CONTRIBUTORS), 300)
         return () => clearTimeout(clearTimer)
     }, [hasContributors, displayContributors.length])
 
@@ -274,51 +379,19 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
     }, [showInput])
 
     useEffect(() => {
-        if (detailsOpen && canShare) {
-            fetchContrib()
-        }
-    }, [detailsOpen, canShare, fetchContrib])
-
-    useEffect(() => {
         return () => {
             if (swipeJiggleTimerRef.current) clearTimeout(swipeJiggleTimerRef.current)
+            if (swipeRafRef.current !== null) {
+                cancelAnimationFrame(swipeRafRef.current)
+                swipeRafRef.current = null
+            }
         }
     }, [])
-
-    const handleAddContrib = () => {
-        if (!contribInput) return
-
-        if (parentContributors.some(c => c.username === contribInput)) {
-            alert("User is already a contributor on a parent task")
-            return
-        }
-
-        if (contributors.some(c => c.username === contribInput)) {
-            alert("User already added as contributor")
-            return
-        }
-
-        onShare(node.id, contribInput).then(res => {
-            if (res.data.message === 'success') {
-                setContribInput("")
-                fetchContrib()
-            } else {
-                alert(res.data.error || res.data.message)
-            }
-        }).catch(err => {
-            alert(err.response?.data?.error || "Error adding contributor")
-        })
-    }
-
-    const handleRemContrib = (uid) => {
-        if (onRemoveContributor) {
-            onRemoveContributor(node.id, uid).then(() => fetchContrib())
-        }
-    }
 
     const handleTouchStart = (e) => {
         touchStartX.current = e.touches[0].clientX
         touchStartY.current = e.touches[0].clientY
+        latestSwipeDeltaRef.current = 0
         isSwiping.current = false
     }
 
@@ -331,16 +404,24 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
         }
 
         if (isSwiping.current && deltaX > 0) {
-            requestAnimationFrame(() => {
-                if (isSwiping.current) {
-                    setSwipeOffset(Math.min(deltaX, 100))
-                }
-            })
+            latestSwipeDeltaRef.current = Math.min(deltaX, 100)
+            if (swipeRafRef.current === null) {
+                swipeRafRef.current = requestAnimationFrame(() => {
+                    swipeRafRef.current = null
+                    if (isSwiping.current) {
+                        setSwipeOffset(latestSwipeDeltaRef.current)
+                    }
+                })
+            }
         }
     }
 
     const handleTouchEnd = () => {
-        if (swipeOffset > 80 && onSetPendingParent) {
+        if (swipeRafRef.current !== null) {
+            cancelAnimationFrame(swipeRafRef.current)
+            swipeRafRef.current = null
+        }
+        if (Math.max(swipeOffset, latestSwipeDeltaRef.current) > 80 && onSetPendingParent) {
             onSelect(node.id)
             onSetPendingParent(node.id)
             setIsJiggling(true)
@@ -350,6 +431,7 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
                 swipeJiggleTimerRef.current = null
             }, 400)
         }
+        latestSwipeDeltaRef.current = 0
         setSwipeOffset(0)
         isSwiping.current = false
     }
@@ -370,22 +452,6 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
         cancelOnMovement: true
     })
 
-    const lpConfig = (field) => ({
-        threshold: prefs.holdDelay,
-        cancelOnMovement: true,
-        onStart: () => setPressingField(field),
-        onFinish: () => setPressingField(null),
-        onCancel: () => setPressingField(null)
-    })
-
-    const bindDesc = useLongPress(() => start_edit('description', node.description), lpConfig('description'))
-    const bindStart = useLongPress(() => start_edit('start_date', node.start_date), lpConfig('start_date'))
-    const bindEnd = useLongPress(() => start_edit('end_date', node.end_date), lpConfig('end_date'))
-    const bindAssigned = useLongPress(() => start_edit('assigned_to', node.assigned_to), lpConfig('assigned_to'))
-    const bindLinks = useLongPress(() => start_edit('links', node.links), lpConfig('links'))
-    const bindNotes = useLongPress(() => start_edit('notes', node.notes), lpConfig('notes'))
-    const bindPriority = useLongPress(() => start_edit('priority', node.priority || ''), lpConfig('priority'))
-
     const handle_add_sub = () => {
         const trimmed = newTsk.trim()
         if (!trimmed || submittingSubRef.current) return
@@ -405,12 +471,12 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
             })
     }
 
-    const save_edit = () => {
+    const save_edit = useCallback(() => {
         if (editField && editVal !== node[editField]) {
             onUpdate(node.id, editField, editVal)
         }
         setEditField(null)
-    }
+    }, [editField, editVal, node, onUpdate])
 
     const treeNodeClass = isRoot
         ? "tree-node"
@@ -420,7 +486,17 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
                 ? "tree-node tree-node--nested tree-node--deep-mobile"
                 : "tree-node tree-node--nested"
 
-    const taskDaysLeft = (!node.is_done && node.end_date) ? getDaysLeft(node.end_date) : null
+    const taskDaysLeft = useMemo(
+        () => (!node.is_done && node.end_date) ? getDaysLeft(node.end_date) : null,
+        [node.is_done, node.end_date]
+    )
+
+    const subDueDaysLeft = useMemo(() => {
+        if (open || !node.children || node.children.length === 0) return null
+        const childDate = getMinChildDate(node.children)
+        if (!childDate) return null
+        return getDaysLeft(childDate)
+    }, [open, node.children])
 
     return (
         <div className={treeNodeClass}>
@@ -499,6 +575,43 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
                             const isAssignedToMe = currentUser && node.assigned_to && node.assigned_to.split(', ').includes(currentUser.username)
                             const showWave = isAssignedToMe && !detailsOpen && !node.is_done
 
+                            if (!animateChars) {
+                                return (
+                                    <span
+                                        className={showWave ? "assigned-wave" : ""}
+                                        style={{
+                                            userSelect: "none",
+                                            WebkitUserSelect: "none",
+                                            MozUserSelect: "none",
+                                            msUserSelect: "none",
+                                            whiteSpace: "pre-wrap",
+                                            overflowWrap: "anywhere",
+                                            wordBreak: "break-word",
+                                            maxWidth: "100%",
+                                            minWidth: 0,
+                                            color: detailsOpen ? "#f16a50" : (node.is_done ? "#666" : (isSelected ? "#fff" : "wheat")),
+                                            fontWeight: isSelected ? "bold" : "normal",
+                                            textDecoration: "line-through",
+                                            textDecorationColor: node.is_done ? "currentColor" : "transparent"
+                                        }}>
+                                        {node.name}
+                                    </span>
+                                )
+                            }
+
+                            const showOrange = wavePrimed
+                                ? (isPressing ? pressTargetOpen : detailsOpen)
+                                : waveFrom.detailsOpen
+                            const charSelected = wavePrimed ? isSelected : waveFrom.isSelected
+                            const charDone = wavePrimed ? node.is_done : waveFrom.isDone
+                            const useLtr = showOrange || (charSelected && !(wavePrimed ? detailsOpen : waveFrom.detailsOpen)) || charDone
+
+                            const totalDuration = prefs.holdDelay
+                            const charTransition = 150
+                            const delayStep = node.name.length > 1
+                                ? (totalDuration - charTransition) / (node.name.length - 1)
+                                : 0
+
                             return (
                                 <span
                                     className={showWave ? "assigned-wave" : ""}
@@ -513,32 +626,19 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
                                         maxWidth: "100%",
                                         minWidth: 0
                                     }}>
-                                    {node.name.split('').map((char, i) => {
-                                        const showOrange = isPressing
-                                            ? pressTargetOpen
-                                            : detailsOpen
-                                        const useLtr = showOrange || (isSelected && !detailsOpen) || node.is_done
-
-                                        const totalDuration = prefs.holdDelay
-                                        const charTransition = 150
-                                        const delayStep = node.name.length > 1
-                                            ? (totalDuration - charTransition) / (node.name.length - 1)
-                                            : 0
-
-                                        return (
-                                            <span key={i} style={{
-                                                color: showOrange ? "#f16a50" : (node.is_done ? "#666" : (isSelected ? "#fff" : "wheat")),
-                                                fontWeight: isSelected ? "bold" : "normal",
-                                                textDecoration: "line-through",
-                                                textDecorationColor: node.is_done ? "currentColor" : "transparent",
-                                                transition: `all ${charTransition}ms ease-out`,
-                                                transitionDelay: useLtr ? `${i * delayStep}ms` : `${(node.name.length - 1 - i) * delayStep}ms`,
-                                                display: "inline-block"
-                                            }}>
-                                                {char}
-                                            </span>
-                                        )
-                                    })}
+                                    {node.name.split('').map((char, i) => (
+                                        <span key={i} style={{
+                                            color: showOrange ? "#f16a50" : (charDone ? "#666" : (charSelected ? "#fff" : "wheat")),
+                                            fontWeight: charSelected ? "bold" : "normal",
+                                            textDecoration: "line-through",
+                                            textDecorationColor: charDone ? "currentColor" : "transparent",
+                                            transition: `color ${charTransition}ms ease-out, text-decoration-color ${charTransition}ms ease-out`,
+                                            transitionDelay: useLtr ? `${i * delayStep}ms` : `${(node.name.length - 1 - i) * delayStep}ms`,
+                                            display: "inline-block"
+                                        }}>
+                                            {char}
+                                        </span>
+                                    ))}
                                 </span>
                             )
                         })()}
@@ -546,13 +646,13 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
                         <div
                             style={{
                                 display: "flex",
-                                marginLeft: (node.contributors && node.contributors.length > 0) ? "4px" : "0px",
+                                marginLeft: hasContributors ? "4px" : "0px",
                                 alignItems: "center",
                                 cursor: "default",
-                                opacity: (node.contributors && node.contributors.length > 0) ? 1 : 0,
-                                maxWidth: (node.contributors && node.contributors.length > 0) ? "200px" : "0px",
-                                transform: (node.contributors && node.contributors.length > 0) ? "scale(1)" : "scale(0.8)",
-                                transition: "all 300ms ease-out",
+                                opacity: hasContributors ? 1 : 0,
+                                maxWidth: hasContributors ? "200px" : "0px",
+                                transform: hasContributors ? "scale(1)" : "scale(0.8)",
+                                transition: "opacity 300ms ease-out, transform 300ms ease-out, max-width 300ms ease-out, margin-left 300ms ease-out",
                                 overflow: "hidden",
                                 height: "24px"
                             }}
@@ -571,7 +671,15 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
                                     flexShrink: 0
                                 }}>
                                     {c.profile_pic ?
-                                        <img src={c.profile_pic} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                                        <img
+                                            src={c.profile_pic}
+                                            alt=""
+                                            width="20"
+                                            height="20"
+                                            loading="lazy"
+                                            decoding="async"
+                                            style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                                        />
                                         : <div style={{ width: "100%", height: "100%", background: "#333" }} />
                                     }
                                 </div>
@@ -590,23 +698,17 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
                             </span>
                         )}
 
-                        {!open && node.children && node.children.length > 0 && (() => {
-                            const childDate = getMinChildDate(node)
-                            if (!childDate) return null
-                            const d = getDaysLeft(childDate)
-                            if (d === null) return null
-                            return (
-                                <span style={{
-                                    fontSize: "0.75em",
-                                    color: d < 0 ? "#f55" : "#888",
-                                    marginLeft: "8px",
-                                    fontStyle: "italic",
-                                    marginRight: "8px"
-                                }}>
-                                    (sub: {formatDueLabel(d)})
-                                </span>
-                            )
-                        })()}
+                        {subDueDaysLeft !== null && (
+                            <span style={{
+                                fontSize: "0.75em",
+                                color: subDueDaysLeft < 0 ? "#f55" : "#888",
+                                marginLeft: "8px",
+                                fontStyle: "italic",
+                                marginRight: "8px"
+                            }}>
+                                (sub: {formatDueLabel(subDueDaysLeft)})
+                            </span>
+                        )}
 
                         {node.children && node.children.length > 0 && (
                             <div style={{
@@ -617,7 +719,7 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
                                 opacity: open ? 0 : 0.6,
                                 marginLeft: open ? "0px" : "8px",
                                 transform: open ? "translateX(-10px)" : "translateX(0)",
-                                transition: "all 300ms ease-out",
+                                transition: "opacity 300ms ease-out, transform 300ms ease-out, width 300ms ease-out, margin-left 300ms ease-out",
                                 overflow: "hidden",
                                 flexShrink: 0,
                                 position: "relative",
@@ -645,385 +747,22 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
                 }}>
                     <div style={{ overflow: "hidden" }}>
                         {renderDetails && (
-                            <div style={{
-                                marginLeft: "16px",
-                                marginTop: "8px",
-                                fontSize: "0.9em",
-                                color: "#aaa",
-                                borderLeft: "2px solid #333",
-                                paddingLeft: "16px",
-                                maxWidth: "min(500px, 100%)",
-                                overflowWrap: "anywhere",
-                                boxSizing: "border-box",
-                                position: "relative"
-                            }}>
-
-                                <div
-                                    {...(!editField && bindDesc())}
-                                    style={{
-                                        marginBottom: "8px",
-                                        cursor: "pointer",
-                                        padding: "8px",
-                                        borderRadius: "4px",
-                                        transition: `all ${prefs.holdDelay}ms ease-out`,
-                                        background: pressingField === 'description' ? "rgba(241, 106, 80, 0.1)" : "transparent"
-                                    }}>
-                                    {editField === 'description' ?
-                                        <textarea
-                                            value={editVal}
-                                            onChange={e => setEditVal(e.target.value)}
-                                            onBlur={save_edit}
-                                            autoFocus
-                                            style={{
-                                                background: "transparent",
-                                                color: "inherit",
-                                                border: "none",
-                                                outline: "none",
-                                                width: "100%",
-                                                fontFamily: "inherit",
-                                                fontSize: "inherit",
-                                                resize: "vertical",
-                                                minHeight: "60px"
-                                            }}
-                                        />
-                                        : (
-                                            <div style={{
-                                                transition: `color ${prefs.holdDelay}ms ease-out`,
-                                                color: pressingField === 'description' ? "#f16a50" : "inherit",
-                                                whiteSpace: "pre-wrap"
-                                            }} className="markdown-desc">
-                                                {node.description ?
-                                                    <ReactMarkdown children={node.description} />
-                                                    : "Add description..."}
-                                            </div>
-                                        )}
-                                </div>
-
-                                <div
-                                    {...(!editField && bindStart())}
-                                    style={{
-                                        padding: "8px",
-                                        borderRadius: "4px",
-                                        cursor: "pointer",
-                                        transition: `all ${prefs.holdDelay}ms ease-out`,
-                                        background: pressingField === 'start_date' ? "rgba(241, 106, 80, 0.1)" : "transparent"
-                                    }}
-                                >
-                                    From:
-                                    {editField === 'start_date' ?
-                                        <div
-                                            style={{ display: "flex", alignItems: "center" }}
-                                            onBlur={(e) => {
-                                                if (!e.currentTarget.contains(e.relatedTarget)) {
-                                                    save_edit()
-                                                }
-                                            }}
-                                        >
-                                            <input
-                                                type="date"
-                                                value={editVal}
-                                                autoFocus
-                                                onKeyDown={e => e.key === 'Enter' && save_edit()}
-                                                onChange={e => setEditVal(e.target.value)}
-                                                style={{ marginLeft: "5px", background: "transparent", border: "none", colorScheme: "dark", cursor: "pointer", color: "inherit", fontFamily: "inherit", fontSize: "inherit" }}
-                                            />
-                                        </div>
-                                        :
-                                        <span style={{
-                                            marginLeft: "8px",
-                                            transition: `color ${prefs.holdDelay}ms ease-out`,
-                                            color: pressingField === 'start_date' ? "#f16a50" : "inherit"
-                                        }}>
-                                            {format_date(node.start_date)}
-                                        </span>}
-                                </div>
-
-                                <div
-                                    {...(!editField && bindEnd())}
-                                    style={{
-                                        padding: "8px",
-                                        borderRadius: "4px",
-                                        cursor: "pointer",
-                                        transition: `all ${prefs.holdDelay}ms ease-out`,
-                                        background: pressingField === 'end_date' ? "rgba(241, 106, 80, 0.1)" : "transparent"
-                                    }}
-                                >
-                                    To:
-                                    {editField === 'end_date' ?
-                                        <div
-                                            style={{ display: "flex", alignItems: "center" }}
-                                            onBlur={(e) => {
-                                                if (!e.currentTarget.contains(e.relatedTarget)) {
-                                                    save_edit()
-                                                }
-                                            }}
-                                        >
-                                            <input
-                                                type="date"
-                                                value={editVal}
-                                                autoFocus
-                                                onKeyDown={e => e.key === 'Enter' && save_edit()}
-                                                onChange={e => setEditVal(e.target.value)}
-                                                style={{ marginLeft: "5px", background: "transparent", border: "none", colorScheme: "dark", cursor: "pointer", color: "inherit", fontFamily: "inherit", fontSize: "inherit" }}
-                                            />
-                                        </div>
-                                        :
-                                        <span style={{
-                                            marginLeft: "8px",
-                                            transition: `color ${prefs.holdDelay}ms ease-out`,
-                                            color: pressingField === 'end_date' ? "#f16a50" : "inherit"
-                                        }}>
-                                            {format_date(node.end_date)}
-                                        </span>}
-                                </div>
-
-                                <div
-                                    {...(!editField && bindAssigned())}
-                                    style={{
-                                        padding: "8px",
-                                        borderRadius: "4px",
-                                        cursor: "pointer",
-                                        transition: `all ${prefs.holdDelay}ms ease-out`,
-                                        background: pressingField === 'assigned_to' ? "rgba(241, 106, 80, 0.1)" : "transparent"
-                                    }}
-                                >
-                                    Assigned:
-                                    {editField === 'assigned_to' ?
-                                        <div
-                                            tabIndex={0}
-                                            style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "6px", outline: "none" }}
-                                            onBlur={(e) => {
-                                                if (!e.currentTarget.contains(e.relatedTarget)) {
-                                                    save_edit()
-                                                }
-                                            }}
-                                        >
-                                            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                                                {allContributors.map(c => {
-                                                    const currentList = editVal ? editVal.split(', ').filter(x => x) : []
-                                                    const isSelected = currentList.includes(c.username)
-                                                    return (
-                                                        <div
-                                                            key={c.id}
-                                                            onClick={(e) => {
-                                                                e.stopPropagation()
-                                                                let newList = [...currentList]
-                                                                if (isSelected) {
-                                                                    newList = newList.filter(x => x !== c.username)
-                                                                } else {
-                                                                    newList.push(c.username)
-                                                                }
-                                                                setEditVal(newList.join(', '))
-                                                            }}
-                                                            style={{
-                                                                padding: "4px 8px",
-                                                                borderRadius: "12px",
-                                                                fontSize: "11px",
-                                                                cursor: "pointer",
-                                                                border: isSelected ? "1px solid #f16a50" : "1px solid #444",
-                                                                background: isSelected ? "rgba(241, 106, 80, 0.2)" : "#222",
-                                                                color: isSelected ? "wheat" : "#888",
-                                                                transition: "all 0.2s"
-                                                            }}
-                                                        >
-                                                            {c.username}
-                                                        </div>
-                                                    )
-                                                })}
-                                            </div>
-                                        </div>
-                                        :
-                                        <span style={{
-                                            marginLeft: "8px",
-                                            transition: `color ${prefs.holdDelay}ms ease-out`,
-                                            color: pressingField === 'assigned_to' ? "#f16a50" : "inherit"
-                                        }}>
-                                            {node.assigned_to || "_"}
-                                        </span>}
-                                </div>
-
-                                <div
-                                    {...(!editField && bindPriority())}
-                                    style={{
-                                        padding: "8px",
-                                        borderRadius: "4px",
-                                        cursor: "pointer",
-                                        transition: `all ${prefs.holdDelay}ms ease-out`,
-                                        background: pressingField === 'priority' ? "rgba(241, 106, 80, 0.1)" : "transparent"
-                                    }}
-                                >
-                                    Priority:
-                                    {editField === 'priority' ?
-                                        <div
-                                            tabIndex={0}
-                                            style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "6px", outline: "none" }}
-                                            onBlur={(e) => {
-                                                if (!e.currentTarget.contains(e.relatedTarget)) {
-                                                    save_edit()
-                                                }
-                                            }}
-                                        >
-                                            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                                                {['High', 'Medium', 'Low'].map(p => (
-                                                    <div
-                                                        key={p}
-                                                        onClick={(e) => { e.stopPropagation(); setEditVal(p) }}
-                                                        style={{
-                                                            padding: "4px 12px",
-                                                            borderRadius: "12px",
-                                                            fontSize: "11px",
-                                                            cursor: "pointer",
-                                                            border: editVal === p ? "1px solid " + (p === 'High' ? "#f55" : p === 'Medium' ? "#fa0" : "#5a5") : "1px solid #444",
-                                                            background: editVal === p ? (p === 'High' ? "rgba(255,85,85,0.2)" : p === 'Medium' ? "rgba(255,170,0,0.2)" : "rgba(85,170,85,0.2)") : "#222",
-                                                            color: editVal === p ? (p === 'High' ? "#f55" : p === 'Medium' ? "#fa0" : "#5a5") : "#888",
-                                                            transition: "all 0.2s"
-                                                        }}
-                                                    >
-                                                        {p}
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        </div>
-                                        :
-                                        <span style={{
-                                            marginLeft: "8px",
-                                            transition: `color ${prefs.holdDelay}ms ease-out`,
-                                            color: pressingField === 'priority' ? "#f16a50" : (node.priority === 'High' ? "#f55" : node.priority === 'Medium' ? "#fa0" : node.priority === 'Low' ? "#5a5" : "inherit")
-                                        }}>
-                                            {node.priority || "_"}
-                                        </span>}
-                                </div>
-
-                                <div
-                                    {...(!editField && bindLinks())}
-                                    style={{
-                                        padding: "8px",
-                                        borderRadius: "4px",
-                                        cursor: "pointer",
-                                        transition: `all ${prefs.holdDelay}ms ease-out`,
-                                        background: pressingField === 'links' ? "rgba(241, 106, 80, 0.1)" : "transparent"
-                                    }}
-                                >
-                                    Links:
-                                    {editField === 'links' ?
-                                        <textarea
-                                            value={editVal}
-                                            onChange={e => setEditVal(e.target.value)}
-                                            onBlur={save_edit}
-                                            autoFocus
-                                            style={{
-                                                background: "transparent",
-                                                color: "#f16a50",
-                                                border: "none",
-                                                outline: "none",
-                                                fontFamily: "inherit",
-                                                fontSize: "inherit",
-                                                width: "100%",
-                                                resize: "vertical"
-                                            }}
-                                        /> :
-                                        <div style={{
-                                            marginLeft: "8px",
-                                            display: "inline-block",
-                                            verticalAlign: "top",
-                                            maxWidth: "100%",
-                                            overflowWrap: "anywhere",
-                                            transition: `color ${prefs.holdDelay}ms ease-out`,
-                                            color: pressingField === 'links' ? "#f16a50" : "inherit"
-                                        }}>
-                                            {node.links ? node.links.split('\n').map((link, i) => (
-                                                <div key={i}>
-                                                    <a
-                                                        href={link.startsWith('http') ? link : `https://${link}`}
-                                                        target="_blank"
-                                                        rel="noopener noreferrer"
-                                                        style={{ color: "#f16a50", textDecoration: "underline", cursor: "pointer" }}
-                                                        onClick={(e) => e.stopPropagation()}
-                                                    >
-                                                        {link}
-                                                    </a>
-                                                </div>
-                                            )) : <span style={{ color: "#f16a50", cursor: "pointer" }}>_</span>}
-                                        </div>}
-                                </div>
-
-                                <div
-                                    {...(!editField && bindNotes())}
-                                    style={{
-                                        marginTop: "16px",
-                                        cursor: "pointer",
-                                        padding: "8px",
-                                        borderRadius: "4px",
-                                        transition: `all ${prefs.holdDelay}ms ease-out`,
-                                        background: pressingField === 'notes' ? "rgba(241, 106, 80, 0.1)" : "transparent"
-                                    }}
-                                >
-                                    {editField === 'notes' ?
-                                        <textarea
-                                            value={editVal}
-                                            onChange={e => setEditVal(e.target.value)}
-                                            onBlur={save_edit}
-                                            autoFocus
-                                            style={{
-                                                background: "transparent",
-                                                color: "inherit",
-                                                border: "none",
-                                                outline: "none",
-                                                width: "100%",
-                                                fontFamily: "inherit",
-                                                fontSize: "inherit",
-                                                resize: "vertical",
-                                                minHeight: "60px"
-                                            }}
-                                        /> :
-                                        <div style={{
-                                            transition: `color ${prefs.holdDelay}ms ease-out`,
-                                            color: pressingField === 'notes' ? "#f16a50" : "inherit",
-                                            whiteSpace: "pre-wrap"
-                                        }}>
-                                            {node.notes || "Add note..."}
-                                        </div>}
-                                </div>
-
-                                {canShare && (
-                                    <div style={{
-                                        marginTop: "16px",
-                                        padding: "8px",
-                                        borderRadius: "4px",
-                                        border: "1px dashed #333"
-                                    }}>
-                                        <div style={{ marginBottom: "8px", color: "#666", fontSize: "12px" }}>Contributors:</div>
-
-                                        <div style={{ display: "flex", flexDirection: "column", gap: "4px", marginBottom: "8px" }}>
-                                            {contributors.map(c => (
-                                                <div key={c.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-                                                    <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
-                                                        {c.profile_pic ?
-                                                            <img src={c.profile_pic} style={{ width: "20px", height: "20px", borderRadius: "50%", objectFit: "cover", flexShrink: 0 }} />
-                                                            : <div style={{ width: "20px", height: "20px", borderRadius: "50%", background: "#333", flexShrink: 0 }} />
-                                                        }
-                                                        <span style={{ color: "wheat", minWidth: 0, overflowWrap: "anywhere" }}>{c.username}</span>
-                                                    </div>
-                                                    <button onClick={() => handleRemContrib(c.id)} style={{ background: "transparent", color: "#f55", fontSize: "10px", cursor: "pointer", border: "none", flexShrink: 0 }}>[x]</button>
-                                                </div>
-                                            ))}
-                                        </div>
-
-                                        <div style={{ display: "flex", gap: "8px", marginTop: "4px" }}>
-                                            <form onSubmit={e => { e.preventDefault(); handleAddContrib(); }} style={{ flex: 1, display: "flex", gap: "8px", minWidth: 0 }}>
-                                                <input
-                                                    placeholder="Username..."
-                                                    value={contribInput}
-                                                    onChange={e => setContribInput(e.target.value)}
-                                                    style={{ background: "transparent", borderBottom: "1px solid #444", borderTop: "none", borderLeft: "none", borderRight: "none", color: "wheat", width: "100%", minWidth: 0, fontSize: "12px", outline: "none" }}
-                                                />
-                                                <button type="submit" style={{ color: "#f16a50", background: "transparent", border: "none", cursor: "pointer", flexShrink: 0 }}>+</button>
-                                            </form>
-                                        </div>
-                                    </div>
-                                )}
-
-                            </div>
+                            <Suspense fallback={null}>
+                                <TaskDetailsPanel
+                                    node={node}
+                                    allContributors={allContributors}
+                                    parentContributors={parentContributors}
+                                    canShare={canShare}
+                                    holdDelay={prefs.holdDelay}
+                                    onShare={onShare}
+                                    onRemoveContributor={onRemoveContributor}
+                                    editField={editField}
+                                    editVal={editVal}
+                                    setEditVal={setEditVal}
+                                    startEdit={start_edit}
+                                    saveEdit={save_edit}
+                                />
+                            </Suspense>
                         )}
                     </div>
                 </div>
@@ -1087,6 +826,6 @@ function TaskTree({ node, isRoot = false, isLast = false, ownerName, projectName
 
         </div>
     )
-}
+})
 
 export default TaskTree

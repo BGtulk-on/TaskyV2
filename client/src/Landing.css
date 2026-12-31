@@ -1,5 +1,3 @@
-@import url('https://api.fontshare.com/v2/css?f[]=switzer@100,101,200,201,300,301,400,401,500,501,600,601,700,701,800,801,900,901&display=swap');
-
 :root {
     --bg-dark: #000000;
     --secon: #f5deb3;
@@ -59,7 +57,7 @@ body {
     color: var(--secon);
     text-decoration: none;
     font-weight: 500;
-    transition: 0.3s;
+    transition: color 0.3s;
     font-size: 16px;
     position: relative;
 }
@@ -86,7 +84,7 @@ body {
     opacity: 0;
     visibility: hidden;
     transform: translateX(-50%) translateY(10px);
-    transition: all 0.2s cubic-bezier(0.68, -0.55, 0.27, 1.55);
+    transition: opacity 0.2s cubic-bezier(0.68, -0.55, 0.27, 1.55), visibility 0.2s cubic-bezier(0.68, -0.55, 0.27, 1.55), transform 0.2s cubic-bezier(0.68, -0.55, 0.27, 1.55);
 }
 
 .gh_lnk:hover::after {
@@ -105,7 +103,7 @@ body {
     border-radius: 8px;
     cursor: pointer;
     font-weight: 500;
-    transition: 0.2s;
+    transition: opacity 0.2s, transform 0.2s, color 0.2s, border-color 0.2s;
 }
 
 .p_btn {
@@ -201,7 +199,7 @@ body {
     padding: 32px;
     border: 1px solid rgba(245, 222, 179, 0.1);
     border-radius: 16px;
-    transition: 0.3s;
+    transition: border-color 0.3s, transform 0.3s;
 }
 
 .feat_card:hover {
